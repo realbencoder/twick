@@ -746,12 +746,20 @@ export class TimelineEditor {
    * The caller MUST issue exactly one trailing setTimelineData so a multi-element operation (e.g. a
    * video cut cascading to its captions) collapses to a single undo entry. Atomic per element: if a
    * half fails to add, the original is restored (no data loss / green-thumbnail partial state).
+   *
+   * An inserted clip (isInsertedClip) is one block and is never split: refused here, the one place
+   * both splitElement and splitElementWithCaptionCascade split, so every caller (the hook's
+   * splitElement, a host's legacy onSplit, a split at the playhead) gets the refusal and nothing
+   * changes. video-editor's resolveSplitTarget refuses it first, with the reason.
    */
   private async splitElementNoCommit(
     element: TrackElement,
     track: Track,
     splitTime: number
   ): Promise<SplitResult> {
+    if (isInsertedClip(element)) {
+      return { firstElement: element, secondElement: null, success: false };
+    }
     try {
       // Use the visitor pattern to handle different element types
       const elementSplitter = new ElementSplitter(splitTime);
