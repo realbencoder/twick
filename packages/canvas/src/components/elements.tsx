@@ -23,6 +23,7 @@ import {
   DEFAULT_TEXT_PROPS,
 } from "../helpers/constants";
 import { disabledControl, rotateControl } from "./element-controls";
+import { applyInsertedClipCanvasLock } from "../helpers/inserted-clip";
 import { getObjectFitSize, getThumbnailCached } from "@twick/media-utils";
 
 /**
@@ -519,6 +520,8 @@ export const addImageElement = async ({
       });
     } else {
       setImageProps({ img, element, index, canvasMetadata, lockAspectRatio });
+      // An inserted clip is selectable but never moved, scaled or rotated (helpers/inserted-clip.ts).
+      applyInsertedClipCanvasLock(img, element);
       canvas.add(img);
       return img;
     }
@@ -674,6 +677,9 @@ const addMediaGroup = ({
   group.set("id", element.id);
   group.set("zIndex", index);
   group.set("lockUniScaling", lockAspectRatio);
+  // An inserted clip is selectable but never moved, scaled or rotated (helpers/inserted-clip.ts):
+  // the export renders it full canvas with its fit, whatever its frame says.
+  applyInsertedClipCanvasLock(group, element);
   canvas.add(group);
   return group;
 };

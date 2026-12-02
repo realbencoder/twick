@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createElementFromDrop, type DropAddResult } from "./use-timeline-drop";
 import { isInsertPick, placeKeepingLength } from "../helpers/media-range";
 import { addInsertedClip } from "../helpers/insert-clip";
+import { canvasEditRefusal } from "../helpers/recording-piece";
 import { playheadTimeSec } from "../helpers/playhead-time";
 import type { CanvasDropPayload } from "./use-canvas-drop";
 import type { CanvasConfig } from "../helpers/types";
@@ -154,8 +155,12 @@ export const usePlayerManager = ({
             // rotating, or re-typing a locked-track text/image/subtitle element on the video canvas
             // (audit #2 — the `locked` prop never reached the canvas layer). Re-select so the element
             // stays highlighted but its edit is discarded; updateCanvas snaps it back to its saved pose.
+            //
+            // An inserted clip's frame is never committed either (canvasEditRefusal): its canvas
+            // object is locked in place, and this is the belt behind it, since the export renders
+            // an insert full canvas with its fit whatever its frame says.
             const _t = editor.getTrackById(element.getTrackId());
-            if ((_t?.getProps() as { locked?: boolean } | undefined)?.locked === true) {
+            if (canvasEditRefusal(element, _t)) {
               setSelectedItem(element);
               updateCanvasRef.current(getCurrentTime(), true);
               break;

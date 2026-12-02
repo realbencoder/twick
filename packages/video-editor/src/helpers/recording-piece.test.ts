@@ -17,6 +17,7 @@ import {
   canLiftForReorder,
   insertedClipLabel,
   inspectorPanelsFor,
+  canvasEditRefusal,
   isInsertedElement,
   isRecordingPiece,
 } from "./recording-piece";
@@ -133,16 +134,41 @@ describe("the stylesheet and the inline fallback agree", () => {
 });
 
 describe("inspectorPanelsFor: an inserted clip gets the host's panel, not the fork's Playback", () => {
-  it("an inserted clip: no Playback (rate, volume 0-200%), the host's video slot instead", () => {
-    expect(inspectorPanelsFor(video(CLIP, true))).toEqual({ playback: false, hostVideoExtra: true });
+  it("an inserted clip: no Transform, no Playback (rate, volume 0-200%), the host's video slot instead", () => {
+    expect(inspectorPanelsFor(video(CLIP, true))).toEqual({ transform: false, playback: false, hostVideoExtra: true });
   });
 
-  it("everything else exactly as before: Playback for a video or a sound, no host video slot", () => {
-    expect(inspectorPanelsFor(video(REC))).toEqual({ playback: true, hostVideoExtra: false });
-    expect(inspectorPanelsFor(video(REC, "true"))).toEqual({ playback: true, hostVideoExtra: false });
-    expect(inspectorPanelsFor(new AudioElement("https://cdn/x.mp3"))).toEqual({ playback: true, hostVideoExtra: false });
-    expect(inspectorPanelsFor(new ImageElement("https://cdn/x.png", CANVAS))).toEqual({ playback: false, hostVideoExtra: false });
-    expect(inspectorPanelsFor(new TextElement("hi"))).toEqual({ playback: false, hostVideoExtra: false });
-    expect(inspectorPanelsFor(null)).toEqual({ playback: false, hostVideoExtra: false });
+  it("everything else exactly as before: Transform unless a sound, Playback for a video or a sound, no host slot", () => {
+    expect(inspectorPanelsFor(video(REC))).toEqual({ transform: true, playback: true, hostVideoExtra: false });
+    expect(inspectorPanelsFor(video(REC, "true"))).toEqual({ transform: true, playback: true, hostVideoExtra: false });
+    expect(inspectorPanelsFor(new AudioElement("https://cdn/x.mp3"))).toEqual({
+      transform: false,
+      playback: true,
+      hostVideoExtra: false,
+    });
+    expect(inspectorPanelsFor(new ImageElement("https://cdn/x.png", CANVAS))).toEqual({
+      transform: true,
+      playback: false,
+      hostVideoExtra: false,
+    });
+    expect(inspectorPanelsFor(new TextElement("hi"))).toEqual({ transform: true, playback: false, hostVideoExtra: false });
+    expect(inspectorPanelsFor(null)).toEqual({ transform: false, playback: false, hostVideoExtra: false });
+  });
+});
+
+describe("canvasEditRefusal: what the canvas may not commit (an inserted clip's frame, a locked track)", () => {
+  const trackWith = (locked: boolean) => ({ getProps: () => (locked ? { locked: true } : {}) });
+
+  it("an inserted clip's move, scale or rotate is never committed: the export renders it full canvas with its fit", () => {
+    expect(canvasEditRefusal(video(CLIP, true), trackWith(false))).toBe("inserted-clip");
+    expect(canvasEditRefusal(video(CLIP, true), trackWith(true))).toBe("inserted-clip");
+  });
+
+  it("a locked track's element is refused as before; anything else commits", () => {
+    expect(canvasEditRefusal(video(REC), trackWith(true))).toBe("locked");
+    expect(canvasEditRefusal(video(REC), trackWith(false))).toBeNull();
+    expect(canvasEditRefusal(video(REC, "true"), trackWith(false))).toBeNull();
+    expect(canvasEditRefusal(new TextElement("hi"), undefined)).toBeNull();
+    expect(canvasEditRefusal(null, trackWith(false))).toBeNull();
   });
 });

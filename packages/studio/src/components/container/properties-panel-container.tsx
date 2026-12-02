@@ -2,7 +2,6 @@ import { ElementProps } from "../properties/element-props";
 import {
   VideoElement,
   TextElement,
-  AudioElement,
   CaptionElement,
   ArrowElement,
   LineElement,
@@ -186,11 +185,10 @@ export function PropertiesPanelContainer({
               {(() => {
                 const isText = selectedElement instanceof TextElement;
                 const isVideo = selectedElement instanceof VideoElement;
-                const isAudio = selectedElement instanceof AudioElement;
 
                 // Insert a clip into the video: an inserted clip gets the host's panel (Fit / Fill /
-                // Blur, attenuate-only volume) instead of the fork's Playback (rate, 0-200%
-                // volume); every other element exactly as before (inspectorPanelsFor).
+                // Blur, attenuate-only volume) instead of the fork's Transform and Playback (rate,
+                // 0-200% volume); every other element exactly as before (inspectorPanelsFor).
                 const panels = inspectorPanelsFor(selectedElement);
 
                 const isAnnotation =
@@ -210,8 +208,9 @@ export function PropertiesPanelContainer({
                       />
                     )}
 
-                    {/* Transform – visual elements only (not audio) */}
-                    {!isAudio && (
+                    {/* Transform – visual elements only (not audio), never an inserted clip (the
+                        export renders it full canvas with its fit, whatever its frame says) */}
+                    {panels.transform && (
                       <ElementProps
                         selectedElement={selectedElement}
                         updateElement={updateElement}

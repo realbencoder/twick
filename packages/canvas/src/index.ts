@@ -57,6 +57,12 @@ export type {
 
 // Constants
 export { CANVAS_OPERATIONS, ELEMENT_TYPES } from "./helpers/constants";
+// Insert a clip into the video: an inserted clip's canvas object is selectable but locked in place.
+export {
+  isInsertedCanvasElement,
+  applyInsertedClipCanvasLock,
+  INSERTED_CLIP_CANVAS_LOCK,
+} from "./helpers/inserted-clip";
 
 // Element controller (registry pattern – register custom element types)
 export { default as elementController } from "./controllers/element.controller";

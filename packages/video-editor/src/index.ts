@@ -237,6 +237,7 @@ export {
   insertedClipLabel,
   canLiftForReorder,
   inspectorPanelsFor,
+  canvasEditRefusal,
 } from "./helpers/recording-piece";
 // Where an insert at the playhead would land (a stable getter for the picker's `insertAt`): the
 // studio's My assets and Public adds call it; the canvas drop gets it from PlayerManager.

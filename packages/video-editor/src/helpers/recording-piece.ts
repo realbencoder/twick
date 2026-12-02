@@ -84,7 +84,11 @@ export function canLiftForReorder(args: {
 }
 
 /**
- * What the properties inspector shows for the selected element's sound and timing:
+ * What the properties inspector shows for the selected element:
+ * - `transform`: the fork's Transform section (position, size, rotation, opacity, Front/Back) for
+ *   anything but a sound, as before, but NEVER for an inserted clip: the export renders an insert
+ *   over the full canvas with its fit and ignores its frame, so any frame edit would make preview
+ *   and export disagree.
  * - `playback`: the fork's Playback section (rate 0.25-2x, volume 0-200%) for a video or a sound,
  *   as before, but NEVER for an inserted clip. An insert is trim, volume and delete only, and its
  *   volume is attenuate-only (0-100%): the host's panel owns it. A 150% here would play at 100% in
@@ -94,11 +98,31 @@ export function canLiftForReorder(args: {
  *   ordinary video layers never get it.
  */
 export function inspectorPanelsFor(element: TrackElement | null | undefined): {
+  transform: boolean;
   playback: boolean;
   hostVideoExtra: boolean;
 } {
-  if (!element) return { playback: false, hostVideoExtra: false };
+  if (!element) return { transform: false, playback: false, hostVideoExtra: false };
   const inserted = isInsertedElement(element);
-  const media = element instanceof VideoElement || element instanceof AudioElement;
-  return { playback: media && !inserted, hostVideoExtra: inserted };
+  const audio = element instanceof AudioElement;
+  const media = element instanceof VideoElement || audio;
+  return { transform: !audio && !inserted, playback: media && !inserted, hostVideoExtra: inserted };
+}
+
+/**
+ * Why a canvas edit (a Fabric move, scale, rotate or text edit, committed as ITEM_UPDATED) must
+ * not be committed, or null to commit it:
+ * - `inserted-clip`: an inserted clip's frame is never edited (the export renders it full canvas
+ *   with its fit); its canvas object is locked too (packages/canvas helpers/inserted-clip.ts), and
+ *   this is the belt behind that;
+ * - `locked`: its track is locked (the padlock), as before.
+ */
+export function canvasEditRefusal(
+  element: TrackElement | null | undefined,
+  track: { getProps: () => unknown } | null | undefined
+): "inserted-clip" | "locked" | null {
+  if (!element) return null;
+  if (isInsertedElement(element)) return "inserted-clip";
+  if ((track?.getProps() as { locked?: boolean } | undefined)?.locked === true) return "locked";
+  return null;
 }
