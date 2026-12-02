@@ -9,7 +9,7 @@
  *   nice /Users/benjaminmoore/Downloads/createsocial/node_modules/.bin/vitest run \
  *     --root ~/Downloads/twick-insert-clip/packages/video-editor/src/helpers timeline-delete
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   AudioElement,
   CaptionElement,
@@ -512,9 +512,12 @@ describe("R21: the canvas right-click Delete goes through the same delete (delet
     expect(snapshot(editor)).toEqual(before);
   });
 
-  it("a recording piece still goes by rippleRemoveElement: layers stay where they are", () => {
-    const { editor } = seedAfterInsert("canvas-recording");
+  it("a recording piece still goes by rippleRemoveElement: layers stay where they are, ONE undo entry", () => {
+    const { editor, history } = seedAfterInsert("canvas-recording");
+    const before = snapshot(editor);
+    const snapshotsBefore = history.snapshots;
     expect(deleteCanvasElement(editor, elementsOf(editor, "Video")[0].getId())).toBe("deleted");
+    expect(history.snapshots).toBe(snapshotsBefore + 1);
     expect(media(editor, "Video")).toEqual([
       [0, 3, 2],
       [3, 8, 5],
@@ -523,5 +526,86 @@ describe("R21: the canvas right-click Delete goes through the same delete (delet
       [3, 5, 1],
       [8, 10, 3],
     ]);
+    editor.undo();
+    expect(snapshot(editor)).toEqual(before);
+  });
+
+  it("an inserted clip whose cut does not land: 'failed', nothing changes (the caller keeps the selection)", () => {
+    const { editor, history } = seedAfterInsert("canvas-failed");
+    const before = snapshot(editor);
+    const snapshotsBefore = history.snapshots;
+    // The engine answers without committing (as a refused cut does).
+    vi.spyOn(editor, "rippleDeleteRanges").mockImplementation(async () => {});
+
+    expect(deleteCanvasElement(editor, insertOf(editor).getId())).toBe("failed");
+
+    expect(snapshot(editor)).toEqual(before);
+    expect(history.snapshots).toBe(snapshotsBefore);
+  });
+});
+
+/** Main [rec 0-5][rec 5-10], an empty Subtitles track, then a subtitle at 6-7 inside the second piece. */
+async function seedNoInsert(contextId: string, subtitlesLocked: boolean) {
+  const made = makeEditor(contextId);
+  made.editor.seed([
+    track("Video", "video", [video(REC_SRC, 0, 5, 0), video(REC_SRC, 5, 10, 5)]),
+    track("Subtitles", "caption", []),
+  ]);
+  const inner = await addCaptionOverInsert(made.editor);
+  if (subtitlesLocked) lockTrack(made.editor, "Subtitles");
+  const piece = elementsOf(made.editor, "Video")[1];
+  return { ...made, inner, piece };
+}
+
+describe("no insert in the delete: today's counts and records exactly (review fix, Important 1)", () => {
+  it("[recording piece, a subtitle inside it], unlocked: removed 2, nothing recorded", async () => {
+    const { editor, piece, inner } = await seedNoInsert("noins-unlocked", false);
+    expect(deleteTimelineItems(editor, [piece, inner])).toEqual({ removed: 2, keptLocked: 0 });
+    expect(elementsOf(editor, "Subtitles")).toHaveLength(0);
+    expect(subtitlesOf(editor).getProps()?.removedSourceIds).toBeUndefined();
+  });
+
+  it("[recording piece, a subtitle inside it], Subtitles locked: removed 1, kept 1, nothing recorded", async () => {
+    const { editor, piece, inner } = await seedNoInsert("noins-locked", true);
+    expect(deleteTimelineItems(editor, [piece, inner])).toEqual({ removed: 1, keptLocked: 1 });
+    expect(elementsOf(editor, "Subtitles")).toHaveLength(0);
+    expect(subtitlesOf(editor).getProps()?.removedSourceIds).toBeUndefined();
+  });
+
+  it("[the subtitle first, then the piece], unlocked: it is live at its turn, so it is recorded (as today)", async () => {
+    const { editor, piece, inner } = await seedNoInsert("noins-unlocked-rev", false);
+    expect(deleteTimelineItems(editor, [inner, piece])).toEqual({ removed: 2, keptLocked: 0 });
+    expect(subtitlesOf(editor).getProps()?.removedSourceIds).toEqual([inner.getId()]);
+  });
+
+  it("[the subtitle first, then the piece], Subtitles locked: kept 1, removed 1, nothing recorded (as today)", async () => {
+    const { editor, piece, inner } = await seedNoInsert("noins-locked-rev", true);
+    expect(deleteTimelineItems(editor, [inner, piece])).toEqual({ removed: 1, keptLocked: 1 });
+    expect(subtitlesOf(editor).getProps()?.removedSourceIds).toBeUndefined();
+  });
+
+  it("with an insert in the delete, a selected subtitle the cut did NOT take keeps today's rules", async () => {
+    // A subtitle already gone BEFORE this delete (a cut removed it; the selection is stale): not
+    // taken by this batch's insert cut, so today's path: counted removed, never recorded.
+    const { editor } = seedAfterInsert("ins-stale-caption");
+    const goneEarlier = elementsOf(editor, "Subtitles")[0]; // "one two" 4-5
+    await editor.rippleDeleteRanges([[3.9, 5]]);
+    expect(subtitlesOf(editor).getElementById(goneEarlier.getId())).toBeUndefined();
+
+    expect(deleteTimelineItems(editor, [insertOf(editor), goneEarlier])).toEqual({ removed: 2, keptLocked: 0 });
+
+    expect(subtitlesOf(editor).getProps()?.removedSourceIds).toBeUndefined();
+  });
+
+  it("with an insert in the delete and Subtitles locked, a selected subtitle outside its span is still kept", async () => {
+    const { editor } = seedAfterInsert("ins-locked-outer-2");
+    const inner = await addCaptionOverInsert(editor);
+    lockTrack(editor, "Subtitles");
+    const outer = elementsOf(editor, "Subtitles").find((c) => (c as CaptionElement).getText() === "one two")!;
+
+    expect(deleteTimelineItems(editor, [insertOf(editor), inner, outer])).toEqual({ removed: 2, keptLocked: 1 });
+
+    expect(subtitlesOf(editor).getProps()?.removedSourceIds).toEqual([inner.getId()]);
+    expect(captionsOf(editor).map((c) => c.text)).toEqual(["one two", "three four"]);
   });
 });

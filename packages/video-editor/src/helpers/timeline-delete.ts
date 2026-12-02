@@ -35,10 +35,12 @@ const isTrackLocked = (t?: Track | null) =>
  *   instance: an edit since it was selected (a cut before it, an undo) rebuilds every track, and
  *   the stale copy's start and end would cut the wrong stretch. Other tracks' locks do not stop the
  *   ripple, as for rippleInsertAt: skipping a locked row would leave it on the wrong words.
- * - A selected element no longer on its track when its turn comes (the insert's cut took it: a
- *   subtitle lying inside its span) is counted as removed, whatever its track's lock, and a
- *   subtitle among them is still recorded as removed: the creator chose to delete it, so it is not
- *   a plain cut (an UNselected subtitle the cut takes is never recorded).
+ * - A selected element THIS batch's insert cut took (on its track just before the cut, gone just
+ *   after it: a subtitle lying inside the insert's span) is counted as removed, whatever its
+ *   track's lock, and a subtitle among them is still recorded as removed: the creator chose to
+ *   delete it, so it is not a plain cut (an UNselected subtitle the cut takes is never recorded).
+ *   Every other element keeps today's order exactly (lock first, then gone, then removed), so a
+ *   delete with no insert in it behaves as it always did.
  */
 export function deleteTimelineItems(
   editor: TimelineEditor,
@@ -63,12 +65,24 @@ export function deleteTimelineItems(
       }
       rest.push(item);
     }
+    // The selected elements the insert's cut took, told apart by looking just before and just
+    // after THAT cut, so nothing else in the selection changes how it is counted or recorded.
+    const takenByCut = new Set<string>();
     if (ranges.length > 0) {
+      const liveBefore = rest.filter(
+        (it): it is TrackElement =>
+          it instanceof TrackElement && !!editor.getTrackById(it.getTrackId())?.getElementById(it.getId())
+      );
       const versionBefore = editor.getLatestVersion();
       editor.rippleDeleteRanges(ranges).catch((error: unknown) => {
         console.error("[Timeline] deleting an inserted clip failed", { ranges, error });
       });
-      if (editor.getLatestVersion() !== versionBefore) removed += ranges.length;
+      if (editor.getLatestVersion() !== versionBefore) {
+        removed += ranges.length;
+        for (const el of liveBefore) {
+          if (!editor.getTrackById(el.getTrackId())?.getElementById(el.getId())) takenByCut.add(el.getId());
+        }
+      }
     }
 
     for (const stale of rest) {
@@ -80,16 +94,18 @@ export function deleteTimelineItems(
         removed++;
       } else if (stale instanceof TrackElement) {
         const elTrack = editor.getTrackById(stale.getTrackId());
-        const el = elTrack?.getElementById(stale.getId()) as TrackElement | undefined;
-        // Gone already: inside an insert's span, cut with it above (its track's lock did not keep
-        // it, so it is not "kept"). Nothing left to remove, but a subtitle the creator chose to
-        // delete is still recorded as removed, in this same batch.
-        if (!el) {
+        // Taken by the insert's cut above (its track's lock did not keep it, so it is not "kept").
+        // Nothing left to remove, but a subtitle the creator chose to delete is still recorded as
+        // removed, in this same batch.
+        if (takenByCut.has(stale.getId())) {
           recordCaptionRemoval(elTrack, stale);
           removed++;
           continue;
         }
         if (isTrackLocked(elTrack)) { keptLocked++; continue; }
+        const el = elTrack?.getElementById(stale.getId()) as TrackElement | undefined;
+        // Gone already (taken mid-loop by an earlier removal, or before this delete): nothing left.
+        if (!elTrack || !el) { removed++; continue; }
         recordCaptionRemoval(elTrack, el);
         editor.rippleRemoveElement(el);
         removed++;
@@ -105,18 +121,19 @@ export function deleteTimelineItems(
  * every track and a subtitle is recorded as removed, one undo entry either way.
  * - `locked`: its track is locked, nothing changes (the menu says why instead of dead-clicking);
  * - `missing`: no track holds it, nothing changes;
- * - `deleted`: handed to deleteTimelineItems (the caller clears the selection and redraws).
+ * - `failed`: deleteTimelineItems removed nothing (an inserted clip's cut that did not land; it is
+ *   logged there), so the caller keeps the selection and draws nothing new;
+ * - `deleted`: deleteTimelineItems removed it (the caller clears the selection and redraws).
  */
 export function deleteCanvasElement(
   editor: TimelineEditor,
   elementId: string
-): "deleted" | "locked" | "missing" {
+): "deleted" | "locked" | "missing" | "failed" {
   for (const track of editor.getTimelineData()?.tracks ?? []) {
     const element = track.getElementById(elementId) as TrackElement | undefined;
     if (!element) continue;
     if (isTrackLocked(track)) return "locked";
-    deleteTimelineItems(editor, [element]);
-    return "deleted";
+    return deleteTimelineItems(editor, [element]).removed > 0 ? "deleted" : "failed";
   }
   return "missing";
 }
