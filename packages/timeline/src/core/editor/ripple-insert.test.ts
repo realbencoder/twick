@@ -619,6 +619,34 @@ describe("rippleInsertAt: Visuals cards are never copied", () => {
     expect(elementsOf(editor, "Cutaways")[1].getProps()?.cutaway).toEqual(statCard("sug-1"));
   });
 
+  it("a card moved after the clip never overlaps the next element on its track: its end is clamped there", () => {
+    const { editor } = makeEditor("card-move-clamp");
+    editor.seed([
+      track("Cutaways", "element", [card(4.4, 6.5, statCard("sug-1")), card(6.9, 7.5, zoomCard("sug-2"))]),
+      track("Video", "video", [video(REC_SRC, 0, 20, 0)]),
+    ]);
+    editor.rippleInsertAt(5, insertClip());
+    // Moved whole it would run 8 to 10.1; the next card now starts at 9.9.
+    expect(cards(editor)).toEqual([
+      [8, 9.9, "sug-1"],
+      [9.9, 10.5, "sug-2"],
+    ]);
+  });
+
+  it("when the clamp would leave the moved card under one frame, it ends at the insert instead", () => {
+    const { editor } = makeEditor("card-move-drop");
+    editor.seed([
+      // 0.5 s head, so it would move; but the next card would start 0.02 s after it.
+      track("Cutaways", "element", [card(4.5, 5.01, statCard("sug-1")), card(5.02, 6, zoomCard("sug-2"))]),
+      track("Video", "video", [video(REC_SRC, 0, 20, 0)]),
+    ]);
+    editor.rippleInsertAt(5, insertClip());
+    expect(cards(editor)).toEqual([
+      [4.5, 5, "sug-1"],
+      [8.02, 9, "sug-2"],
+    ]);
+  });
+
   it("a b-roll card (a video carrying props.cutaway) is trimmed or moved, never split", () => {
     const broll = (s: number) => {
       const el = video("https://cdn.example.com/media/org-1/broll.mp4", s, 7, 2);

@@ -1463,7 +1463,9 @@ export class TimelineEditor {
    *   and both would share the payload's sourceId/part/anchorsMs, which the app's realign reads as
    *   ONE card and drags together across the clip. A card ends at the insert, the way
    *   applyRippleToTracks shortens text, unless less than VISUALS_MIN_HEAD_SECONDS of it would play
-   *   before the insert: then the whole card, its length kept, starts where the clip ends.
+   *   before the insert: then the whole card starts where the clip ends, its length kept but its
+   *   end clamped to the next element on its track (it never overlaps it). If that clamp would
+   *   leave it under one frame, the move is dropped and the card ends at the insert after all.
    * An overlay that crosses `at` by less than one frame on one side is not split: it goes whole to
    * the side holding its midpoint, as reorder places a caption the splitter refuses.
    *
@@ -1511,6 +1513,8 @@ export class TimelineEditor {
     // decimals while engine ops write exact floats, so an element "at" the insert time can sit a
     // fraction of a millisecond either side of it.
     const EPS = 5e-3;
+    // Cards moved whole after the clip, clamped once every element has its final time.
+    const movedCards: Array<{ track: Track; card: TrackElement; start: number }> = [];
     for (const track of newTracks) {
       const isMain = track === main;
       const friend = track.createFriend();
@@ -1533,6 +1537,7 @@ export class TimelineEditor {
           if (at - s < VISUALS_MIN_HEAD_SECONDS) {
             el.setStart(at + span);
             el.setEnd(at + span + (e - s));
+            movedCards.push({ track, card: el, start: s });
           } else {
             el.setEnd(at);
           }
@@ -1565,6 +1570,24 @@ export class TimelineEditor {
         copy.setStart(at + span);
         copy.setEnd(e + span);
         friend.addElement(copy, true);
+      }
+    }
+
+    // A card moved whole after the clip keeps its length, which can reach into the next element on
+    // its track (one that started less than the card's head after its end): clamp its end there.
+    // An element starting within EPS before the card counts as next too. Under one frame left,
+    // drop the move: the card ends at the insert, like a card with a longer head.
+    for (const { track, card, start } of movedCards) {
+      const newStart = card.getStart();
+      const nextStart = track
+        .getElements()
+        .filter((o) => o.getId() !== card.getId() && o.getStart() >= newStart - EPS)
+        .reduce((m, o) => Math.min(m, o.getStart()), Infinity);
+      if (nextStart - newStart < MIN_SPLIT_PIECE_SECONDS) {
+        card.setStart(start);
+        card.setEnd(at);
+      } else if (card.getEnd() > nextStart) {
+        card.setEnd(nextStart);
       }
     }
 
