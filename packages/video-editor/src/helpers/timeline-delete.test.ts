@@ -20,7 +20,7 @@ import {
   TrackElement,
   VideoElement,
 } from "@twick/timeline";
-import { deleteTimelineItems } from "./timeline-delete";
+import { deleteCanvasElement, deleteTimelineItems } from "./timeline-delete";
 
 const REC_SRC = "https://example.com/recording.mp4";
 const CLIP_SRC = "https://cdn.example.com/media/org-1/clip.mp4";
@@ -304,5 +304,224 @@ describe("deleteTimelineItems: an inserted block ripples back on every track", (
     const names = editor.getTimelineData()!.tracks.map((t) => t.getName());
     expect(names).toContain("Video");
     expect(names).not.toContain("Text");
+  });
+});
+
+const subtitlesOf = (editor: TimelineEditor) =>
+  editor.getTimelineData()!.tracks.find((t) => t.getName() === "Subtitles")!;
+
+const lockTrack = (editor: TimelineEditor, name: string) => {
+  const t = editor.getTimelineData()!.tracks.find((tr) => tr.getName() === name)!;
+  t.setProps({ ...(t.getProps() ?? {}), locked: true });
+};
+
+/** A subtitle the creator put over the insert (inside its span), added through the engine. */
+async function addCaptionOverInsert(editor: TimelineEditor): Promise<CaptionElement> {
+  const cap = new CaptionElement("over the clip", 6, 7);
+  await editor.addElementToTrack(subtitlesOf(editor), cap);
+  return subtitlesOf(editor).getElementById(cap.getId()) as CaptionElement;
+}
+
+describe("R21: deleting an inserted clip, read live; subtitles inside it; two at once; locks", () => {
+  it("reads the insert's range from the LIVE element, not a stale copy of the selection", async () => {
+    const { editor } = seedAfterInsert("del-live-range");
+    const stale = insertOf(editor); // [5, 8] as selected
+    // An edit that rebuilds every track (a cut before it) moves the live insert to [4, 7].
+    await editor.rippleDeleteRanges([[1, 2]]);
+    expect(spans(editor, "Video")).toEqual([
+      [0, 1],
+      [1, 4],
+      [4, 7],
+      [7, 12],
+    ]);
+    expect([stale.getStart(), stale.getEnd()]).toEqual([5, 8]);
+
+    expect(deleteTimelineItems(editor, [stale])).toEqual({ removed: 1, keptLocked: 0 });
+
+    // The live [4, 7] left, not the stale [5, 8] (which would have cut recording and kept a sliver).
+    expect(media(editor, "Video")).toEqual([
+      [0, 1, 0],
+      [1, 4, 2],
+      [4, 9, 5],
+    ]);
+    expect(elementsOf(editor, "Video").some((el) => el.getProps()?.[INSERTED_CLIP_KEY] === true)).toBe(false);
+  });
+
+  it("a selected subtitle inside the insert's span goes with it, and is still recorded as removed", async () => {
+    const { editor, history } = seedAfterInsert("del-caption-inside");
+    const inner = await addCaptionOverInsert(editor);
+    const before = snapshot(editor);
+    const snapshotsBefore = history.snapshots;
+
+    expect(deleteTimelineItems(editor, [insertOf(editor), inner])).toEqual({ removed: 2, keptLocked: 0 });
+
+    expect(history.snapshots).toBe(snapshotsBefore + 1);
+    expect(captionsOf(editor).map((c) => c.text)).toEqual(["one two", "three four"]);
+    expect(subtitlesOf(editor).getProps()?.removedSourceIds).toEqual([inner.getId()]);
+    // One undo takes back the cut AND the record.
+    editor.undo();
+    expect(snapshot(editor)).toEqual(before);
+    expect(subtitlesOf(editor).getProps()?.removedSourceIds).toBeUndefined();
+  });
+
+  it("an unselected subtitle inside the span is cut with it but NOT recorded (a cut is not a removal)", async () => {
+    const { editor } = seedAfterInsert("del-caption-inside-unselected");
+    await addCaptionOverInsert(editor);
+
+    deleteTimelineItems(editor, [insertOf(editor)]);
+
+    expect(captionsOf(editor).map((c) => c.text)).toEqual(["one two", "three four"]);
+    expect(subtitlesOf(editor).getProps()?.removedSourceIds).toBeUndefined();
+  });
+
+  it("two inserts in one selection: one multi-range cut, every track, ONE undo entry", () => {
+    const { editor, history } = seedAfterInsert("del-two-inserts");
+    expect(editor.rippleInsertAt(11, insertClip())).toEqual({ inserted: true, at: 11 });
+    expect(media(editor, "Video")).toEqual([
+      [0, 5, 0],
+      [5, 8, 2],
+      [8, 11, 5],
+      [11, 14, 2],
+      [14, 16, 8],
+    ]);
+    const afterInserts = snapshot(editor);
+    const snapshotsBefore = history.snapshots;
+    const [, first, , second] = elementsOf(editor, "Video");
+
+    expect(deleteTimelineItems(editor, [second, first])).toEqual({ removed: 2, keptLocked: 0 });
+
+    expect(history.snapshots).toBe(snapshotsBefore + 1);
+    expect(media(editor, "Video")).toEqual([
+      [0, 5, 0],
+      [5, 8, 5],
+      [8, 10, 8],
+    ]);
+    expect(media(editor, "Music")).toEqual([
+      [0, 5, 0],
+      [5, 8, 5],
+      [8, 10, 8],
+    ]);
+    expect(media(editor, "Overlay")).toEqual([
+      [3, 5, 1],
+      [5, 7, 3],
+    ]);
+    expect(captionsOf(editor)).toEqual([
+      { text: "one two", s: 4, e: 5, words: [4000, 4500] },
+      { text: "three four", s: 5.2, e: 6, words: [5200, 5600] },
+    ]);
+    editor.undo();
+    expect(snapshot(editor)).toEqual(afterInserts);
+  });
+
+  it("a locked Subtitles track does not stop the ripple (other tracks' locks are ignored, like rippleInsertAt)", () => {
+    const { editor, history } = seedAfterInsert("del-subs-locked");
+    lockTrack(editor, "Subtitles");
+    const snapshotsBefore = history.snapshots;
+
+    expect(deleteTimelineItems(editor, [insertOf(editor)])).toEqual({ removed: 1, keptLocked: 0 });
+
+    expect(history.snapshots).toBe(snapshotsBefore + 1);
+    expect(media(editor, "Video")).toEqual([
+      [0, 5, 0],
+      [5, 10, 5],
+    ]);
+    expect(captionsOf(editor)).toEqual([
+      { text: "one two", s: 4, e: 5, words: [4000, 4500] },
+      { text: "three four", s: 5.2, e: 6, words: [5200, 5600] },
+    ]);
+  });
+
+  it("a locked Subtitles track and a selected subtitle inside the span: it is gone, so it counts as removed and is recorded", async () => {
+    const { editor } = seedAfterInsert("del-subs-locked-inner");
+    const inner = await addCaptionOverInsert(editor);
+    lockTrack(editor, "Subtitles");
+
+    expect(deleteTimelineItems(editor, [insertOf(editor), inner])).toEqual({ removed: 2, keptLocked: 0 });
+
+    expect(captionsOf(editor).map((c) => c.text)).toEqual(["one two", "three four"]);
+    expect(subtitlesOf(editor).getProps()?.removedSourceIds).toEqual([inner.getId()]);
+  });
+
+  it("a subtitle on a locked Subtitles track that is NOT inside the span is still kept", () => {
+    const { editor } = seedAfterInsert("del-subs-locked-outer");
+    lockTrack(editor, "Subtitles");
+    const outer = elementsOf(editor, "Subtitles")[0];
+
+    expect(deleteTimelineItems(editor, [insertOf(editor), outer])).toEqual({ removed: 1, keptLocked: 1 });
+
+    expect(captionsOf(editor).map((c) => c.text)).toEqual(["one two", "three four"]);
+    expect(subtitlesOf(editor).getProps()?.removedSourceIds).toBeUndefined();
+  });
+});
+
+describe("R21: the canvas right-click Delete goes through the same delete (deleteCanvasElement)", () => {
+  it("an inserted clip deleted on the canvas ripples back on every track, ONE undo entry", () => {
+    const { editor, history } = seedAfterInsert("canvas-insert");
+    const afterInsert = snapshot(editor);
+    const snapshotsBefore = history.snapshots;
+
+    expect(deleteCanvasElement(editor, insertOf(editor).getId())).toBe("deleted");
+
+    expect(history.snapshots).toBe(snapshotsBefore + 1);
+    expect(media(editor, "Video")).toEqual([
+      [0, 5, 0],
+      [5, 10, 5],
+    ]);
+    expect(media(editor, "Overlay")).toEqual([
+      [3, 5, 1],
+      [5, 7, 3],
+    ]);
+    expect(media(editor, "Music")).toEqual([
+      [0, 5, 0],
+      [5, 10, 5],
+    ]);
+    editor.undo();
+    expect(snapshot(editor)).toEqual(afterInsert);
+  });
+
+  it("a locked track keeps the element: 'locked', nothing commits", () => {
+    const { editor, history } = seedAfterInsert("canvas-locked", { mainLocked: true });
+    const before = snapshot(editor);
+    const snapshotsBefore = history.snapshots;
+
+    expect(deleteCanvasElement(editor, insertOf(editor).getId())).toBe("locked");
+
+    expect(snapshot(editor)).toEqual(before);
+    expect(history.snapshots).toBe(snapshotsBefore);
+  });
+
+  it("an id on no track: 'missing', nothing commits", () => {
+    const { editor, history } = seedAfterInsert("canvas-missing");
+    const snapshotsBefore = history.snapshots;
+    expect(deleteCanvasElement(editor, "e-not-there")).toBe("missing");
+    expect(history.snapshots).toBe(snapshotsBefore);
+  });
+
+  it("a subtitle is recorded as removed in the same undo entry, as before", () => {
+    const { editor, history } = seedAfterInsert("canvas-subtitle");
+    const before = snapshot(editor);
+    const snapshotsBefore = history.snapshots;
+    const cap = elementsOf(editor, "Subtitles")[0];
+
+    expect(deleteCanvasElement(editor, cap.getId())).toBe("deleted");
+
+    expect(history.snapshots).toBe(snapshotsBefore + 1);
+    expect(captionsOf(editor).map((c) => c.text)).toEqual(["three four"]);
+    expect(subtitlesOf(editor).getProps()?.removedSourceIds).toEqual([cap.getId()]);
+    editor.undo();
+    expect(snapshot(editor)).toEqual(before);
+  });
+
+  it("a recording piece still goes by rippleRemoveElement: layers stay where they are", () => {
+    const { editor } = seedAfterInsert("canvas-recording");
+    expect(deleteCanvasElement(editor, elementsOf(editor, "Video")[0].getId())).toBe("deleted");
+    expect(media(editor, "Video")).toEqual([
+      [0, 3, 2],
+      [3, 8, 5],
+    ]);
+    expect(media(editor, "Overlay")).toEqual([
+      [3, 5, 1],
+      [8, 10, 3],
+    ]);
   });
 });

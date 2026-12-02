@@ -31,6 +31,14 @@ const isTrackLocked = (t?: Track | null) =>
  *   shown (every track's gap is where the insert is): rippleDeleteRanges commits cloned tracks, so
  *   the rest of the selection is then found again by id. Its commit is synchronous (a timeline
  *   test pins that), so it lands inside this batch; whether it landed is read from the version.
+ *   The insert is read LIVE (its track's element under the same id), never from the selection's
+ *   instance: an edit since it was selected (a cut before it, an undo) rebuilds every track, and
+ *   the stale copy's start and end would cut the wrong stretch. Other tracks' locks do not stop the
+ *   ripple, as for rippleInsertAt: skipping a locked row would leave it on the wrong words.
+ * - A selected element no longer on its track when its turn comes (the insert's cut took it: a
+ *   subtitle lying inside its span) is counted as removed, whatever its track's lock, and a
+ *   subtitle among them is still recorded as removed: the creator chose to delete it, so it is not
+ *   a plain cut (an UNselected subtitle the cut takes is never recorded).
  */
 export function deleteTimelineItems(
   editor: TimelineEditor,
@@ -42,11 +50,12 @@ export function deleteTimelineItems(
     const ranges: Array<[number, number]> = [];
     const rest: Array<Track | TrackElement> = [];
     for (const item of items) {
-      if (item instanceof TrackElement && isInsertedClip(item)) {
+      if (item instanceof TrackElement) {
         const track = editor.getTrackById(item.getTrackId());
-        if (isMainVideoTrack(track)) {
+        const live = track?.getElementById(item.getId()) as TrackElement | undefined;
+        if (live && isInsertedClip(live) && isMainVideoTrack(track)) {
           if (isTrackLocked(track)) keptLocked++;
-          else ranges.push([item.getStart(), item.getEnd()]);
+          else ranges.push([live.getStart(), live.getEnd()]);
           continue;
         }
       }
@@ -69,10 +78,16 @@ export function deleteTimelineItems(
         removed++;
       } else if (stale instanceof TrackElement) {
         const elTrack = editor.getTrackById(stale.getTrackId());
-        if (isTrackLocked(elTrack)) { keptLocked++; continue; }
         const el = elTrack?.getElementById(stale.getId()) as TrackElement | undefined;
-        // Gone already: inside an insert's span, cut with it above. Nothing left to remove.
-        if (!elTrack || !el) { removed++; continue; }
+        // Gone already: inside an insert's span, cut with it above (its track's lock did not keep
+        // it, so it is not "kept"). Nothing left to remove, but a subtitle the creator chose to
+        // delete is still recorded as removed, in this same batch.
+        if (!el) {
+          recordCaptionRemoval(elTrack, stale);
+          removed++;
+          continue;
+        }
+        if (isTrackLocked(elTrack)) { keptLocked++; continue; }
         recordCaptionRemoval(elTrack, el);
         editor.rippleRemoveElement(el);
         removed++;
@@ -80,4 +95,26 @@ export function deleteTimelineItems(
     }
   });
   return { removed, keptLocked };
+}
+
+/**
+ * The canvas right-click Delete (usePlayerManager's deleteElement): the element under `elementId`,
+ * deleted through deleteTimelineItems like Delete/Backspace, so an inserted clip ripples back on
+ * every track and a subtitle is recorded as removed, one undo entry either way.
+ * - `locked`: its track is locked, nothing changes (the menu says why instead of dead-clicking);
+ * - `missing`: no track holds it, nothing changes;
+ * - `deleted`: handed to deleteTimelineItems (the caller clears the selection and redraws).
+ */
+export function deleteCanvasElement(
+  editor: TimelineEditor,
+  elementId: string
+): "deleted" | "locked" | "missing" {
+  for (const track of editor.getTimelineData()?.tracks ?? []) {
+    const element = track.getElementById(elementId) as TrackElement | undefined;
+    if (!element) continue;
+    if (isTrackLocked(track)) return "locked";
+    deleteTimelineItems(editor, [element]);
+    return "deleted";
+  }
+  return "missing";
 }

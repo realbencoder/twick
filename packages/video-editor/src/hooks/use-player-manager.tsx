@@ -1,5 +1,6 @@
 import { reorderTracksForZOrder } from "../helpers/z-order";
-import { carryCaptionRecords, recordCaptionRemoval } from "../helpers/caption-records";
+import { carryCaptionRecords } from "../helpers/caption-records";
+import { deleteCanvasElement } from "../helpers/timeline-delete";
 import { CANVAS_OPERATIONS, CanvasElement, useTwickCanvas } from "@twick/canvas";
 import {
   CaptionElement,
@@ -8,7 +9,6 @@ import {
   TIMELINE_ACTION,
   TRACK_TYPES,
   useTimelineContext,
-  type TrackElement,
 } from "@twick/timeline";
 import { useLivePlayerContext } from "@twick/live-player";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -355,26 +355,16 @@ export const usePlayerManager = ({
     );
 
   const deleteElement = (elementId: string): void => {
-    const tracks = editor.getTimelineData()?.tracks ?? [];
-    for (const track of tracks) {
-      const element = track.getElementById(elementId);
-      if (element) {
-        // Locked track — the canvas right-click Delete must not remove its clips (audit #2; this
-        // path bypasses deleteItem's guard, so it needs its own).
-        if ((track.getProps() as { locked?: boolean } | undefined)?.locked === true) return;
-        // A subtitle deleted here stays deleted, recorded in the SAME undo entry as the removal
-        // (see deleteItem in use-timeline-control.tsx; helpers/caption-records.ts).
-        editor.batchHistory(() => {
-          recordCaptionRemoval(track, element as TrackElement);
-          editor.rippleRemoveElement(element as TrackElement);
-        });
-        currentChangeLog.current = currentChangeLog.current + 1;
-        setSelectedItem(null);
-        // Refresh canvas so the deleted element is removed from the canvas
-        updateCanvas(getCurrentTime());
-        return;
-      }
-    }
+    // The same delete as Delete/Backspace (helpers/timeline-delete.ts deleteCanvasElement →
+    // deleteTimelineItems): a locked track keeps its clip (audit #2), a subtitle deleted here stays
+    // deleted (recorded in the SAME undo entry, helpers/caption-records.ts), and an inserted clip
+    // ripples back on EVERY track (rippleRemoveElement would leave layers and music late by its
+    // length). One undo entry either way.
+    if (deleteCanvasElement(editor, elementId) !== "deleted") return;
+    currentChangeLog.current = currentChangeLog.current + 1;
+    setSelectedItem(null);
+    // Refresh canvas so the deleted element is removed from the canvas
+    updateCanvas(getCurrentTime());
   };
 
   useEffect(() => {
