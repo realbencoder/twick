@@ -136,6 +136,7 @@ export {
   resolveSplitTarget,
   resolveDeleteRange,
   playheadCutMessage,
+  legacySplitButton,
   PLAYHEAD_CUT_REFUSED_EVENT,
   PLAYHEAD_CUT_DONE_EVENT,
 } from "./helpers/playhead-cut";

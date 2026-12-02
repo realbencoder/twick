@@ -5,8 +5,9 @@ import {
   ElementSplitter,
   ElementValidator,
   isInsertedClip,
+  TrackElement,
 } from "@twick/timeline";
-import type { Track, TrackElement } from "@twick/timeline";
+import type { Track } from "@twick/timeline";
 import { isMainVideoTrack } from "./editor.utils";
 
 /**
@@ -219,4 +220,28 @@ const MESSAGES: Record<PlayheadCutAction, Record<PlayheadCutRefusal, string>> = 
 
 export function playheadCutMessage(action: PlayheadCutAction, reason: PlayheadCutRefusal): string {
   return MESSAGES[action][reason];
+}
+
+/**
+ * The Scissors button for a host that passes the legacy `onSplit` (no `playheadCut`): it splits the
+ * SELECTED clip only, when canSplitElement allows it at `t`. An inserted clip (isInsertedClip) is
+ * never split (the engine refuses it too), so the button is disabled with the same words as the
+ * playhead path's `inserted-clip`, wherever the playhead is. Every other state is today's.
+ */
+export function legacySplitButton(
+  selectedItem: Track | TrackElement | null | undefined,
+  t: number,
+): { enabled: boolean; title: string } {
+  if (!(selectedItem instanceof TrackElement)) return { enabled: false, title: "Select a clip to split" };
+  if (isInsertedClip(selectedItem)) return { enabled: false, title: MESSAGES.split["inserted-clip"] };
+  if (canSplitElement(selectedItem, t)) return { enabled: true, title: "Split at playhead" };
+  // Two different refusals, two different tooltips: a playhead over the clip but too near an edge
+  // is not "move the playhead over the clip" (audit 2026-08-04, R2-24).
+  const inside = selectedItem.getStart() < t && selectedItem.getEnd() > t;
+  return {
+    enabled: false,
+    title: inside
+      ? "Too close to the edge of the clip to split"
+      : "Move the playhead over the selected clip to split it",
+  };
 }

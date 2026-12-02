@@ -15,7 +15,8 @@ import {
 } from "lucide-react";
 import { UndoRedoControls } from "./undo-redo-controls";
 import { CutSideIcon } from "./cut-side-icon";
-import { TrackElement, Track, formatTimeTenths, canSplitElement } from "@twick/timeline";
+import { TrackElement, Track, formatTimeTenths } from "@twick/timeline";
+import { legacySplitButton } from "../../helpers/playhead-cut";
 import { TimelineZoomConfig } from "../video-editor";
 import { DEFAULT_TIMELINE_ZOOM_CONFIG } from "../../helpers/constants";
 
@@ -194,16 +195,11 @@ const PlayerControls: React.FC<PlayerControlsProps> = ({
   // Legacy split (hosts that pass `onSplit`, not `playheadCut`).
   // Split only works when the playhead is strictly INSIDE the selected clip (canSplitElement — the
   // same validator splitElement uses). Outside, split is a silent no-op; gate the button on it so
-  // the affordance tells the truth (disabled + "move playhead over the clip" tooltip).
-  const canSplit =
-    selectedItem instanceof TrackElement && canSplitElement(selectedItem, currentTime);
-  // Two different refusals, two different tooltips. Once canSplitElement also rejects a split that
-  // would leave a sub-frame sliver, "move the playhead over the clip" became a lie for a playhead
-  // that IS over the clip, just too near an edge (audit 2026-08-04, R2-24).
-  const playheadInsideClip =
-    selectedItem instanceof TrackElement &&
-    selectedItem.getStart() < currentTime &&
-    selectedItem.getEnd() > currentTime;
+  // the affordance tells the truth (disabled + "move playhead over the clip" tooltip). An inserted
+  // clip is never split (the engine refuses it), so it is disabled too, with the reason
+  // (helpers/playhead-cut.ts legacySplitButton, which also holds the two edge tooltips).
+  const legacySplit = legacySplitButton(selectedItem, currentTime);
+  const canSplit = legacySplit.enabled;
   const handleSplit = useCallback(() => {
     if (canSplit && onSplit) {
       onSplit(selectedItem as TrackElement, currentTime);
@@ -211,15 +207,7 @@ const PlayerControls: React.FC<PlayerControlsProps> = ({
   }, [canSplit, selectedItem, onSplit, currentTime]);
   // The Scissors button: the host's playhead decision when given, else the legacy selected-clip gate.
   const splitEnabled = playheadCut ? playheadCut.split.enabled : canSplit;
-  const splitTitle = playheadCut
-    ? playheadCut.split.title
-    : !(selectedItem instanceof TrackElement)
-    ? "Select a clip to split"
-    : canSplit
-    ? "Split at playhead"
-    : playheadInsideClip
-    ? "Too close to the edge of the clip to split"
-    : "Move the playhead over the selected clip to split it";
+  const splitTitle = playheadCut ? playheadCut.split.title : legacySplit.title;
   const handleSplitClick = () => {
     if (!playheadCut) return handleSplit();
     if (playheadCut.split.enabled) playheadCut.onSplit();

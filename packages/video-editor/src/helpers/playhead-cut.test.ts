@@ -10,7 +10,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { Track, TRACK_TYPES, VideoElement, INSERTED_CLIP_KEY } from "@twick/timeline";
-import { resolveSplitTarget, playheadCutMessage } from "./playhead-cut";
+import { resolveSplitTarget, playheadCutMessage, legacySplitButton } from "./playhead-cut";
 
 const SIZE = { width: 1080, height: 1920 };
 const REC = "https://cdn.example.com/users/o1/master.mp4";
@@ -96,5 +96,41 @@ describe("resolveSplitTarget: an inserted clip is never split", () => {
     for (const action of ["delete-before", "delete-after"] as const) {
       expect(typeof playheadCutMessage(action, "inserted-clip")).toBe("string");
     }
+  });
+});
+
+describe("legacySplitButton: the Scissors for hosts that pass onSplit (no playheadCut)", () => {
+  it("a selected inserted clip under the playhead: disabled, with the reason", () => {
+    const f = fixture();
+    expect(legacySplitButton(f.ins, 6.5)).toEqual({
+      enabled: false,
+      title: "An inserted clip can't be split. Trim its ends instead.",
+    });
+  });
+
+  it("the reason holds even with the playhead off the insert", () => {
+    const f = fixture();
+    expect(legacySplitButton(f.ins, 2).enabled).toBe(false);
+  });
+
+  it("today's states, unchanged, for everything else", () => {
+    const f = fixture();
+    expect(legacySplitButton(null, 2)).toEqual({ enabled: false, title: "Select a clip to split" });
+    expect(legacySplitButton(f.main, 2)).toEqual({ enabled: false, title: "Select a clip to split" });
+    expect(legacySplitButton(f.a, 2)).toEqual({ enabled: true, title: "Split at playhead" });
+    expect(legacySplitButton(f.over, 7)).toEqual({ enabled: true, title: "Split at playhead" });
+    expect(legacySplitButton(f.a, 0.01)).toEqual({
+      enabled: false,
+      title: "Too close to the edge of the clip to split",
+    });
+    expect(legacySplitButton(f.a, 9)).toEqual({
+      enabled: false,
+      title: "Move the playhead over the selected clip to split it",
+    });
+  });
+
+  it("a flag that is not exactly true still splits", () => {
+    const f = fixture({ insertedValue: "true" });
+    expect(legacySplitButton(f.ins, 6.5)).toEqual({ enabled: true, title: "Split at playhead" });
   });
 });
