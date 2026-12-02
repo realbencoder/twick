@@ -1281,8 +1281,9 @@ export class TimelineEditor {
    * decision 2026-07-01); elements intersecting a moved segment are only COUNTED so the UI can show
    * a one-time "overlays stay put" toast.
    *
-   * Commit discipline: identity drops (toSlot === i || i+1), unknown ids, and <2-element tracks
-   * return BEFORE cloning — no setTimelineData, no history entry, no autosave. An effective move is
+   * Commit discipline: identity drops (toSlot === i || i+1), unknown ids, an inserted clip
+   * (isInsertedClip: never reordered) and <2-element tracks return BEFORE cloning — no
+   * setTimelineData, no history entry, no autosave. An effective move is
    * exactly ONE trailing setTimelineData = one undo snapshot = one autosave (same contract as
    * rippleDeleteRanges).
    */
@@ -1301,6 +1302,9 @@ export class TimelineEditor {
     if (N < 2) return noMove;
     const i = liveEls.findIndex((el) => el.getId() === elementId);
     if (i === -1) return noMove;
+    // An inserted clip is one block that is never reordered (re-add it instead): it sits where its
+    // insert moved every track later, and a reorder would leave those tracks pinned behind it.
+    if (isInsertedClip(liveEls[i])) return noMove;
     if (!Number.isFinite(toSlot)) return noMove;
     const slot = Math.max(0, Math.min(N, Math.round(toSlot)));
     // Identity slots: `i` = "insert before itself", `i + 1` = "insert after itself". Return before
