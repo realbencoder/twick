@@ -1,33 +1,76 @@
 import { TrackElement, VideoElement } from "@twick/timeline";
 
-/** The part of a source video the creator chose to add, in SOURCE seconds. */
+/**
+ * How a picked part lands (insert a clip into the video): `layer` plays on top while the creator
+ * keeps talking (today's add, "Play on top"); `insert` plays INSTEAD of the creator, rippled into
+ * the main "Video" track (helpers/insert-clip.ts).
+ */
+export type MediaAddMode = "layer" | "insert";
+
+/** How an inserted clip fills the frame. Same values as the app's `InsertFit`. */
+export type InsertFit = "fit" | "fill" | "blur";
+
+export const isInsertFit = (v: unknown): v is InsertFit => v === "fit" || v === "fill" || v === "blur";
+
+const isMediaAddMode = (v: unknown): v is MediaAddMode => v === "layer" || v === "insert";
+
+/**
+ * The host's switch for inserting a clip: insert is offered (the `mode` hint is sent) and honoured
+ * only while `window.__twick_insert_clip_enabled === true`, exactly true. The app host sets it.
+ */
+export const INSERT_CLIP_ENABLED_FLAG = "__twick_insert_clip_enabled";
+
+export function isInsertClipEnabled(): boolean {
+  if (typeof window === "undefined") return false;
+  return (window as unknown as Record<string, unknown>)[INSERT_CLIP_ENABLED_FLAG] === true;
+}
+
+/**
+ * The part of a source video the creator chose to add, in SOURCE seconds, and how it lands:
+ * `mode` (absent = a layer, as before), and for an insert its `fit` and `volume` (the loudness the
+ * window matched to the creator; clamped into [0, 1] only when the element is built).
+ */
 export interface PickedMediaRange {
   inSec: number;
   outSec: number;
+  mode?: MediaAddMode;
+  fit?: InsertFit;
+  volume?: number;
 }
 
 /**
  * The host's range picker ("Choose the part to add"). Every library VIDEO add path but Visuals
  * calls it BEFORE any timeline mutation, through this window bridge (the same app-to-editor pattern
  * as `__twick_proxy_media` and `__twick_upload_media`). The host resolves a range in SOURCE
- * seconds, or `null` when the creator cancels or the file can't play. Keep the shape identical to
- * the app's `src/lib/media-range.ts`.
+ * seconds (with `mode`, and for an insert `fit` and `volume`), or `null` when the creator cancels
+ * or the file can't play. Keep the shape identical to the app's `src/lib/media-range.ts`.
  */
 export const PICK_MEDIA_RANGE_BRIDGE = "__twick_pick_media_range";
 
-/** What the picker is shown. `name` only when it is the file's real name (drag payloads have none). */
+/**
+ * What the picker is shown. `name` only when it is the file's real name (drag payloads have none).
+ * `mode` is a hint: which action the window opens on. Its PRESENCE is what offers insert: it is
+ * sent only while the insert switch is on (isInsertClipEnabled), and a caller passes it only for a
+ * file that can be inserted (insertHintFor in helpers/insert-clip.ts). No `mode` key: the window
+ * shows today's add only.
+ */
 export interface PickMediaRangeItem {
   url: string;
   name?: string;
+  mode?: MediaAddMode;
 }
 
 /** `whole`: no picker (a non-app host), add the whole clip as before. `cancel`: add nothing. */
 export type MediaRangePick =
   | { kind: "whole" }
   | { kind: "cancel" }
-  | { kind: "range"; inSec: number; outSec: number };
+  | ({ kind: "range" } & PickedMediaRange);
 
-const isPickedRange = (r: unknown): r is PickedMediaRange => {
+/**
+ * A real range: `outSec` after `inSec`, both finite, `inSec` at or after 0, and a `mode`, when
+ * present, that is `layer` or `insert`. `fit` and `volume` are judged where they are used.
+ */
+export const isPickedRange = (r: unknown): r is PickedMediaRange => {
   const range = r as Partial<PickedMediaRange> | null;
   return (
     !!range &&
@@ -36,8 +79,22 @@ const isPickedRange = (r: unknown): r is PickedMediaRange => {
     Number.isFinite(range.inSec) &&
     Number.isFinite(range.outSec) &&
     range.inSec >= 0 &&
-    range.outSec > range.inSec
+    range.outSec > range.inSec &&
+    (range.mode === undefined || isMediaAddMode(range.mode))
   );
+};
+
+/**
+ * The range fields of an answer or a pick, with `mode`, `fit` and `volume` only when present, so a
+ * plain `{ inSec, outSec }` stays exactly that. `fit` rides only when it is a real fit; `volume`
+ * rides as given (any number) and is clamped when the element is built.
+ */
+const rangeFields = (r: PickedMediaRange): PickedMediaRange => {
+  const out: PickedMediaRange = { inSec: r.inSec, outSec: r.outSec };
+  if (r.mode !== undefined) out.mode = r.mode;
+  if (isInsertFit(r.fit)) out.fit = r.fit;
+  if (typeof r.volume === "number") out.volume = r.volume;
+  return out;
 };
 
 /**
@@ -45,16 +102,30 @@ const isPickedRange = (r: unknown): r is PickedMediaRange => {
  * that throws or answers anything but a real range (`outSec` after `inSec`, both finite, `inSec`
  * at or after 0) is also `cancel`, but a loud one: it logs and fires `twick-media-add-failed`, so
  * the creator sees the toast instead of a click that did nothing (rule #26).
+ *
+ * Insert a clip: the `mode` hint goes over only while the insert switch is on; with it off the
+ * request is exactly today's. An answer with `mode: "insert"` is honoured only when this request
+ * offered insert (it carried the hint) and the answer has a real `fit` (`fit`, `fill` or `blur`);
+ * otherwise it is a loud cancel too, never a layer the creator did not choose.
  */
 export async function pickMediaRange(item: PickMediaRangeItem): Promise<MediaRangePick> {
   const bridge = pickerBridge();
   if (!bridge) return { kind: "whole" };
+  const offersInsert = isMediaAddMode(item.mode) && isInsertClipEnabled();
   const request: PickMediaRangeItem = item.name ? { url: item.url, name: item.name } : { url: item.url };
+  if (offersInsert) request.mode = item.mode;
   try {
     const answer: unknown = await bridge(request);
     if (answer === null) return { kind: "cancel" };
-    if (isPickedRange(answer)) return { kind: "range", inSec: answer.inSec, outSec: answer.outSec };
-    console.error("[twick] the range picker answered something that is not a range; adding nothing", answer);
+    if (!isPickedRange(answer)) {
+      console.error("[twick] the range picker answered something that is not a range; adding nothing", answer);
+    } else if (answer.mode === "insert" && !offersInsert) {
+      console.error("[twick] the range picker answered insert, which this add did not offer; adding nothing", answer);
+    } else if (answer.mode === "insert" && !isInsertFit(answer.fit)) {
+      console.error("[twick] the range picker answered insert with no fit (fit, fill or blur); adding nothing", answer);
+    } else {
+      return { kind: "range", ...rangeFields(answer) };
+    }
   } catch (err) {
     console.error("[twick] the range picker failed; adding nothing", err);
   }
@@ -73,9 +144,27 @@ export function hasMediaRangePicker(): boolean {
   return pickerBridge() !== null;
 }
 
-/** The range to build with, or undefined for the whole clip. Call only on a pick that adds. */
+/**
+ * The range to build with, or undefined for the whole clip. Call only on a pick that adds. It
+ * carries the pick's `mode`, `fit` and `volume` (when present), so a drop path can hand an insert
+ * pick on to whoever builds the element.
+ */
 export function rangeOfPick(pick: MediaRangePick): PickedMediaRange | undefined {
-  return pick.kind === "range" ? { inSec: pick.inSec, outSec: pick.outSec } : undefined;
+  return pick.kind === "range" ? rangeFields(pick) : undefined;
+}
+
+/** An insert pick: `mode: "insert"` with a real fit. Anything else lands as a layer, as before. */
+export type InsertPick = PickedMediaRange & { mode: "insert"; fit: InsertFit };
+
+/**
+ * Whether a pick (or the range taken from one) is an insert: `mode === "insert"` AND a real fit.
+ * Every add path asks this first; false means today's add, unchanged.
+ */
+export function isInsertPick(pick: MediaRangePick | PickedMediaRange | null | undefined): pick is InsertPick {
+  if (!pick) return false;
+  if ("kind" in pick && pick.kind !== "range") return false;
+  const r = pick as PickedMediaRange;
+  return r.mode === "insert" && isInsertFit(r.fit);
 }
 
 /**

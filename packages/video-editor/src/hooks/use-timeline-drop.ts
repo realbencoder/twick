@@ -20,6 +20,7 @@ import {
   pickMediaRange,
   placeKeepingLength,
   rangeOfPick,
+  type MediaAddMode,
   type PickedMediaRange,
 } from "../helpers/media-range";
 import type { Size } from "@twick/timeline";
@@ -312,16 +313,20 @@ export function parsePanelDrop(
  * file the picker can't play (an iPhone HEVC .MOV), adds nothing; the upload stays a library row
  * by design. With no picker, and for any other type, the add runs as before and settles after the
  * add. A failed add is logged and surfaced.
+ *
+ * `mode` is the insert hint (insertHintFor) from a path that can insert (the canvas); absent, the
+ * picker is asked exactly as before. `add` gets the whole pick, so an insert pick reaches it.
  */
 export async function addDroppedUpload(
   file: { type: DroppableAssetType; url: string; name: string },
-  add: (range: PickedMediaRange | undefined) => Promise<void>
+  add: (range: PickedMediaRange | undefined) => Promise<void>,
+  mode?: MediaAddMode
 ): Promise<void> {
   let range: PickedMediaRange | undefined;
   const picks = file.type === "video" && hasMediaRangePicker();
   if (picks) {
     window.dispatchEvent(new CustomEvent("twick-media-add-done"));
-    const pick = await pickMediaRange({ url: file.url, name: file.name });
+    const pick = await pickMediaRange({ url: file.url, name: file.name, mode });
     if (pick.kind === "cancel") return;
     range = rangeOfPick(pick);
   }
