@@ -36,6 +36,21 @@ import Watermark from "../addOns/watermark";
 /** The magnetic main video track's name (the same identity rippleRemoveElement and closeVideoTrackGaps default to). */
 const MAIN_VIDEO_TRACK_NAME = "Video";
 
+/**
+ * rippleInsertAt: a Visuals card crossing the insert keeps its head only when at least this much of
+ * it plays before the insert; otherwise the whole card moves after the inserted clip.
+ */
+const VISUALS_MIN_HEAD_SECONDS = 1;
+
+/**
+ * The app's Visuals cards (text shells, screenshots and b-roll on its Cutaways track) carry their
+ * payload in props.cutaway: the same test as the app's isCutawayElement.
+ */
+function isVisualsCard(el: TrackElement): boolean {
+  const cutaway = (el.getProps() as Record<string, unknown> | undefined)?.cutaway;
+  return typeof cutaway === "object" && cutaway !== null;
+}
+
 /** Event names emitted by TimelineEditor after mutations */
 export type TimelineEditorEvent =
   | "element:added"
@@ -1438,13 +1453,22 @@ export class TimelineEditor {
    * second half moves later:
    * - video and audio by ElementSplitter, whose second half already reads on from the split point
    *   in its source. Nothing is removed, so unlike applyRippleToTracks there is no advanceSourceOffset.
-   * - text, images, Visuals cards (text shells carrying props.cutaway) and shapes become two copies
-   *   with the SAME content. They have no source timeline, and the word splitter would rewrite text
-   *   ("Follow me" + "for tips"), the bug applyRippleToTracks documents.
+   * - text, images and shapes become two copies with the SAME content. They have no source
+   *   timeline, and the word splitter would rewrite text ("Follow me" + "for tips"), the bug
+   *   applyRippleToTracks documents.
    * - captions split at the word level, each word going to the side holding its midpoint (see
    *   splitCaptionAtInsert).
+   * - Visuals cards (any element carrying props.cutaway: the app's text-shell cards, screenshots and
+   *   b-roll) are NEVER copied or split: a second copy would replay the card from its first beat,
+   *   and both would share the payload's sourceId/part/anchorsMs, which the app's realign reads as
+   *   ONE card and drags together across the clip. A card ends at the insert, the way
+   *   applyRippleToTracks shortens text, unless less than VISUALS_MIN_HEAD_SECONDS of it would play
+   *   before the insert: then the whole card, its length kept, starts where the clip ends.
    * An overlay that crosses `at` by less than one frame on one side is not split: it goes whole to
    * the side holding its midpoint, as reorder places a caption the splitter refuses.
+   *
+   * Every track's element ARRAY is left in start order (keepStartOrder): track-base reads each
+   * clip's drag bounds from its array neighbours, and Track.fromJSON never re-sorts.
    *
    * Where it lands (resolveInsertTime): clamped into [0, end of the main track]; `time` inside an
    * inserted block snaps to that block's nearer edge (an insert never splits an insert); `time`
@@ -1505,6 +1529,15 @@ export class TimelineEditor {
           this.splitCaptionAtInsert(friend, el, at, span);
           continue;
         }
+        if (!isMain && isVisualsCard(el)) {
+          if (at - s < VISUALS_MIN_HEAD_SECONDS) {
+            el.setStart(at + span);
+            el.setEnd(at + span + (e - s));
+          } else {
+            el.setEnd(at);
+          }
+          continue;
+        }
         if (isMain || type === "video" || type === "audio") {
           // resolveInsertTime snapped `at` to an inserted block's edge, so a main-track insert can
           // only cross here if the track is malformed: refuse rather than split it.
@@ -1538,6 +1571,7 @@ export class TimelineEditor {
     element.setStart(at);
     element.setEnd(at + span);
     main.createFriend().addElement(element, true);
+    for (const track of newTracks) this.keepStartOrder(track);
 
     // Single commit: one undo snapshot, one autosave, one UPDATE_PLAYER_DATA.
     this.setTimelineData({ tracks: newTracks, updatePlayerData: true });
@@ -1563,6 +1597,22 @@ export class TimelineEditor {
     return t;
   }
 
+  /**
+   * Leave `track`'s element ARRAY in start order. A ripple adds split halves and copies (Track's
+   * addElement sorts the array at that moment) and then moves later elements in place, which nothing
+   * re-sorts: committed out of order, track-base gave clips impossible drag bounds from their array
+   * neighbours, and autosave and reload kept the order (Track.fromJSON does not sort). When the
+   * array is out of order, one element is taken out and added back, which runs Track's own
+   * whole-array sort once (same comparator, stable).
+   */
+  private keepStartOrder(track: Track): void {
+    const els = track.getElements();
+    if (els.every((el, i) => i === 0 || els[i - 1].getStart() <= el.getStart())) return;
+    const friend = track.createFriend();
+    friend.removeElement(els[0]);
+    friend.addElement(els[0], true);
+  }
+
   /** Move an element later by `by` seconds; a caption's word timings move with it (pure shift). */
   private shiftLater(el: TrackElement, by: number): void {
     const s = el.getStart();
@@ -1586,7 +1636,9 @@ export class TimelineEditor {
    * would hold words but one would be shorter than a frame, it folds into the other (no sliver
    * captions, the canSplitElement rule). Without usable word timings the splitter's even split is
    * the best guess; a caption it refuses (one word, or a side under a frame) goes whole to the side
-   * holding its midpoint, as reorder does.
+   * holding its midpoint, as reorder does, and never over the clip: before it, the caption ends at
+   * the insert; after it, the caption starts where the clip ends (its head trimmed, its end moved
+   * later by L).
    */
   private splitCaptionAtInsert(
     friend: TrackFriend,
@@ -1614,9 +1666,14 @@ export class TimelineEditor {
         friend.addElement(result.firstElement, true);
         friend.addElement(result.secondElement, true);
       } else if ((cs + ce) / 2 >= at) {
-        this.shiftLater(cap, span);
+        // After the clip: the head is trimmed to where the clip ends. A plain shift would start it
+        // at cs + L, on top of the clip ("hello" 4-6 became 7-9 over an insert at 5-8).
+        cap.setStart(at + span);
+        cap.setEnd(ce + span);
+        this.adjustCaptionWordsForTimeChange(cap, cs, ce);
       } else {
         cap.setEnd(at);
+        this.adjustCaptionWordsForTimeChange(cap, cs, ce);
       }
       return;
     }

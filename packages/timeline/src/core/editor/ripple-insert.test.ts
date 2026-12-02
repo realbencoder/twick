@@ -116,11 +116,19 @@ function track(name: string, type: string, els: TrackElement[]): Track {
 
 const r = (n: number) => Math.round(n * 1000) / 1000;
 
+/**
+ * A track's elements in RAW array order, deliberately NOT sorted here: track-base reads each clip's
+ * drag bounds from its array neighbours and Track.fromJSON never re-sorts, so every expectation
+ * below, written in time order, also pins the committed array order.
+ */
 function elementsOf(editor: TimelineEditor, name: string): TrackElement[] {
   const t = editor.getTimelineData()!.tracks.find((tr) => tr.getName() === name);
   if (!t) throw new Error(`no track ${name}`);
-  return [...t.getElements()].sort((a, b) => a.getStart() - b.getStart());
+  return [...t.getElements()];
 }
+
+const rawStarts = (editor: TimelineEditor, name: string) =>
+  elementsOf(editor, name).map((el) => r(el.getStart()));
 
 /** [start, end, source in-point] per element, rounded to the millisecond. */
 function media(editor: TimelineEditor, name: string): number[][] {
@@ -445,6 +453,77 @@ describe("rippleInsertAt: captions", () => {
     ]);
   });
 
+  /** Insert L=3 at 5 over a 0-10 recording with these captions; return the caption track. */
+  const runCaptions = (contextId: string, caps: CaptionElement[]) => {
+    const { editor } = makeEditor(contextId);
+    editor.seed([
+      track("Video", "video", [video(REC_SRC, 0, 10, 0)]),
+      track("Subtitles", "caption", caps),
+    ]);
+    expect(editor.rippleInsertAt(5, insertClip()).inserted).toBe(true);
+    return editor;
+  };
+
+  it("legacy word timings stored in SECONDS split the same way and stay in seconds", () => {
+    const editor = runCaptions("cap-seconds", [
+      caption("one two three four", 4, 6, [4, 4.5, 5.2, 5.6]),
+    ]);
+    expect(captionsOf(editor)).toEqual([
+      { text: "one two", s: 4, e: 5, words: [4, 4.5] },
+      { text: "three four", s: 8.2, e: 9, words: [8.2, 8.6] },
+    ]);
+  });
+
+  it("word timings held only in metadata.wordsMs are partitioned and moved there", () => {
+    const cap = new CaptionElement("one two three four", 4, 6);
+    cap.setMetadata({ wordsMs: [4000, 4500, 5200, 5600] });
+    const editor = runCaptions("cap-meta", [cap]);
+    const pieces = elementsOf(editor, "Subtitles");
+    expect(
+      pieces.map((c) => ({
+        text: (c as CaptionElement).getText(),
+        s: r(c.getStart()),
+        e: r(c.getEnd()),
+        meta: ((c.getMetadata()?.wordsMs ?? []) as number[]).map((w) => Math.round(w)),
+        props: c.getProps()?.wordsMs,
+      }))
+    ).toEqual([
+      { text: "one two", s: 4, e: 5, meta: [4000, 4500], props: undefined },
+      { text: "three four", s: 8.2, e: 9, meta: [8200, 8600], props: undefined },
+    ]);
+  });
+
+  it("a side shorter than one frame folds into the other (no sliver captions)", () => {
+    // "aa" (4.98 to 5.0) is first by midpoint, but its piece would be 0.02 s: all go after the clip.
+    expect(captionsOf(runCaptions("cap-fold-first", [
+      caption("aa bb cc", 4.98, 6, [4980, 5000, 5500]),
+    ]))).toEqual([{ text: "aa bb cc", s: 8, e: 9, words: [8000, 8000, 8500] }]);
+    // "cc" (5.0 to 5.02) is second by midpoint, but its piece would be 0.02 s: all end at the clip.
+    expect(captionsOf(runCaptions("cap-fold-second", [
+      caption("aa bb cc", 4, 5.02, [4000, 4500, 5000]),
+    ]))).toEqual([{ text: "aa bb cc", s: 4, e: 5, words: [4000, 4500, 5000] }]);
+  });
+
+  it("without word timings: the splitter's even split, second half after the clip", () => {
+    expect(captionsOf(runCaptions("cap-plain-split", [
+      new CaptionElement("one two three four", 4, 6),
+    ]))).toEqual([
+      { text: "one two", s: 4, e: 5, words: [] },
+      { text: "three four", s: 8, e: 9, words: [] },
+    ]);
+  });
+
+  it("without word timings, a caption the splitter refuses goes whole to its midpoint side, never over the clip", () => {
+    // Midpoint 5 (at the insert): after the clip, its head trimmed to where the clip ends.
+    expect(captionsOf(runCaptions("cap-plain-after", [new CaptionElement("hello", 4, 6)]))).toEqual([
+      { text: "hello", s: 8, e: 9, words: [] },
+    ]);
+    // Midpoint 4.25: before the clip, ending at the insert.
+    expect(captionsOf(runCaptions("cap-plain-before", [new CaptionElement("hello", 3, 5.5)]))).toEqual([
+      { text: "hello", s: 3, e: 5, words: [] },
+    ]);
+  });
+
   it("captions before the insert stay; captions at or after it move later whole", () => {
     const { editor } = makeEditor("cap-before-after");
     editor.seed([
@@ -467,35 +546,154 @@ describe("rippleInsertAt: captions", () => {
   });
 });
 
-describe("rippleInsertAt: Visuals cards and images", () => {
-  it("a card crossing the insert becomes two copies with the same payload; a later card moves", () => {
-    const { editor } = makeEditor("cards");
-    const payload = { template: "stat", headline: "3x more replies", id: "cw-1" };
-    const crossing = text("", 4, 6);
-    crossing.setProps({ ...crossing.getProps(), cutaway: payload });
-    const later = text("", 6, 7);
-    later.setProps({ ...later.getProps(), cutaway: { ...payload, id: "cw-2" } });
+/** Production payload shapes (the app's buildCutawayElementSpec): keyed on sourceId. */
+const statCard = (sourceId: string) => ({
+  v: 1,
+  template: "stat_card",
+  presentation: "overlay",
+  params: { value: "3x", label: "more replies" },
+  anchorsMs: [0, 600],
+  sourceId,
+});
+const zoomCard = (sourceId: string) => ({
+  v: 1,
+  template: "emphasis_zoom",
+  zoom: { peakScale: 1.16, rampMs: 100 },
+  sourceId,
+});
+const brollCard = (sourceId: string) => ({ v: 1, template: "broll", sourceId });
+
+function card(s: number, e: number, payload: Record<string, unknown>): TextElement {
+  const el = text("3x more replies", s, e);
+  el.setProps({ ...el.getProps(), cutaway: payload });
+  return el;
+}
+
+/** [start, end, payload sourceId] per element on the Cutaways track, in raw array order. */
+function cards(editor: TimelineEditor) {
+  return elementsOf(editor, "Cutaways").map((c) => [
+    r(c.getStart()),
+    r(c.getEnd()),
+    (c.getProps()?.cutaway as { sourceId?: string } | undefined)?.sourceId ?? null,
+  ]);
+}
+
+describe("rippleInsertAt: Visuals cards are never copied", () => {
+  const run = (contextId: string, crossing: TrackElement) => {
+    const { editor } = makeEditor(contextId);
+    editor.seed([
+      track("Cutaways", "element", [card(1, 3, zoomCard("sug-0")), crossing, card(11, 12, statCard("sug-9"))]),
+      track("Video", "video", [video(REC_SRC, 0, 20, 0)]),
+    ]);
+    expect(editor.rippleInsertAt(5, insertClip()).inserted).toBe(true);
+    return editor;
+  };
+
+  it("a card crossing the insert ends at it: one element, same payload; cards before and after as before", () => {
+    // 1.5 s plays before the insert.
+    const editor = run("card-trim", card(3.5, 6.5, statCard("sug-1")));
+    expect(cards(editor)).toEqual([
+      [1, 3, "sug-0"],
+      [3.5, 5, "sug-1"],
+      [14, 15, "sug-9"],
+    ]);
+    expect(elementsOf(editor, "Cutaways")[1].getProps()?.cutaway).toEqual(statCard("sug-1"));
+  });
+
+  it("exactly one second before the insert still keeps the head", () => {
+    const editor = run("card-trim-1s", card(4, 6.5, statCard("sug-1")));
+    expect(cards(editor)).toEqual([
+      [1, 3, "sug-0"],
+      [4, 5, "sug-1"],
+      [14, 15, "sug-9"],
+    ]);
+  });
+
+  it("a card starting less than 1 s before the insert moves whole after the clip, its length kept", () => {
+    const editor = run("card-move", card(4.4, 6.5, statCard("sug-1")));
+    expect(cards(editor)).toEqual([
+      [1, 3, "sug-0"],
+      [8, 10.1, "sug-1"],
+      [14, 15, "sug-9"],
+    ]);
+    expect(elementsOf(editor, "Cutaways")[1].getProps()?.cutaway).toEqual(statCard("sug-1"));
+  });
+
+  it("a b-roll card (a video carrying props.cutaway) is trimmed or moved, never split", () => {
+    const broll = (s: number) => {
+      const el = video("https://cdn.example.com/media/org-1/broll.mp4", s, 7, 2);
+      el.setProps({ ...el.getProps(), cutaway: brollCard("sug-3") });
+      return el;
+    };
+    const trimmed = run("broll-trim", broll(3));
+    expect(media(trimmed, "Cutaways")).toEqual([
+      [1, 3, 0],
+      [3, 5, 2],
+      [14, 15, 0],
+    ]);
+    const moved = run("broll-move", broll(4.5));
+    expect(media(moved, "Cutaways")).toEqual([
+      [1, 3, 0],
+      [8, 10.5, 2],
+      [14, 15, 0],
+    ]);
+  });
+
+  it("a plain image (no payload) crossing the insert still becomes two copies", () => {
+    const { editor } = makeEditor("image-copies");
     const image = new ImageElement("https://example.com/shot.png", CANVAS);
     image.setStart(4.5);
     image.setEnd(6.5);
     editor.seed([
-      track("Cutaways", "element", [crossing, later]),
       track("Video", "video", [video(REC_SRC, 0, 10, 0)]),
       track("Images", "element", [image]),
     ]);
     editor.rippleInsertAt(5, insertClip());
-
-    const cards = elementsOf(editor, "Cutaways");
-    expect(cards.map((c) => [r(c.getStart()), r(c.getEnd()), c.getProps()?.cutaway?.id])).toEqual([
-      [4, 5, "cw-1"],
-      [8, 9, "cw-1"],
-      [9, 10, "cw-2"],
-    ]);
-    expect(cards[1].getProps()?.cutaway).toEqual(payload);
     expect(elementsOf(editor, "Images").map((i) => [r(i.getStart()), r(i.getEnd())])).toEqual([
       [4.5, 5],
       [8, 9.5],
     ]);
+  });
+});
+
+describe("rippleInsertAt: every track's array stays in start order", () => {
+  it("a crossing element followed by later ones, on a caption track and a Cutaways track", () => {
+    const { editor } = makeEditor("order");
+    editor.seed([
+      track("Cutaways", "element", [
+        video("https://cdn.example.com/media/org-1/broll.mp4", 3, 6, 0), // plain b-roll: splits
+        card(6, 7, statCard("sug-1")),
+        card(7.5, 8, zoomCard("sug-2")),
+        new ImageElement("https://example.com/shot.png", CANVAS).setStart(9).setEnd(9.5),
+      ]),
+      track("Video", "video", [video(REC_SRC, 0, 20, 0)]),
+      track("Subtitles", "caption", [
+        caption("one two three four", 4, 6, [4000, 4500, 5200, 5600]),
+        caption("next words", 6, 7, [6000, 6500]),
+        caption("more", 7, 8, [7000]),
+      ]),
+    ]);
+    editor.rippleInsertAt(5, insertClip());
+
+    expect(rawStarts(editor, "Cutaways")).toEqual([3, 8, 9, 10.5, 12]);
+    expect(rawStarts(editor, "Subtitles")).toEqual([4, 8.2, 9, 10]);
+    expect(rawStarts(editor, "Video")).toEqual([0, 5, 8]);
+  });
+
+  it("a track that takes no new piece but moves one element past another is re-sorted too", () => {
+    const { editor } = makeEditor("order-no-add");
+    editor.seed([
+      track("Video", "video", [video(REC_SRC, 0, 10, 0)]),
+      // X crosses 5 with a 0.02 s head (under a frame): not split, it moves whole (midpoint after
+      // 5). Y ends within the tolerance of 5 and stays. X was first in the array; now it is later.
+      track("Overlay", "video", [
+        video("https://example.com/x.mp4", 4.98, 6, 0),
+        video("https://example.com/y.mp4", 4.99, 5.004, 0),
+      ]),
+    ]);
+    editor.rippleInsertAt(5, insertClip());
+
+    expect(rawStarts(editor, "Overlay")).toEqual([4.99, 7.98]);
   });
 });
 
