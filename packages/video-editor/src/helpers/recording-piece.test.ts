@@ -1,0 +1,118 @@
+/**
+ * Insert a clip into the video, Task B4: the timeline's look keys on "a recording piece", never on
+ * "the main track". An inserted clip sits on the main track but is not the recording, so the
+ * recording-only decorations (waveform, filmstrip, silence bands, eye-contact marks, the tail clamp)
+ * never draw on it, it never lifts for a reorder, and it is labelled with its file name.
+ *
+ * Run (the fork has no vitest of its own; the app checkout's binary is used):
+ *   nice /Users/benjaminmoore/Downloads/createsocial/node_modules/.bin/vitest run \
+ *     --root ~/Downloads/twick-insert-clip/packages/video-editor/src/helpers recording-piece
+ */
+import { describe, expect, it } from "vitest";
+import { ImageElement, INSERTED_CLIP_KEY, TextElement, VideoElement } from "@twick/timeline";
+import {
+  INSERTED_CLIP_CLASS,
+  canLiftForReorder,
+  insertedClipLabel,
+  isInsertedElement,
+  isRecordingPiece,
+} from "./recording-piece";
+
+const CANVAS = { width: 1080, height: 1920 };
+const REC = "https://cdn.example.com/media/org-1/recording.mp4";
+const CLIP = "https://cdn.example.com/media/org-1/0193e7a2-7c1b-7a3e-9f00-1234567890ab_Beach%20day.mp4";
+
+function video(src: string, inserted?: unknown): VideoElement {
+  const el = new VideoElement(src, CANVAS);
+  el.setStart(0);
+  el.setEnd(3);
+  if (inserted !== undefined) el.setProps({ ...el.getProps(), [INSERTED_CLIP_KEY]: inserted });
+  return el;
+}
+
+describe("isRecordingPiece: main track AND a video AND not an inserted clip", () => {
+  it("a recording piece on the main track is one", () => {
+    expect(isRecordingPiece(video(REC), true)).toBe(true);
+  });
+
+  it("an inserted clip on the main track is not", () => {
+    expect(isRecordingPiece(video(CLIP, true), true)).toBe(false);
+  });
+
+  it("the same src as the recording does not make an insert a recording piece (the flag decides)", () => {
+    expect(isRecordingPiece(video(REC, true), true)).toBe(false);
+  });
+
+  it("a flag that is not exactly true is still a recording piece", () => {
+    for (const v of ["true", 1, {}, null]) expect(isRecordingPiece(video(REC, v), true)).toBe(true);
+  });
+
+  it("nothing off the main track is one, and nothing but a video is one", () => {
+    expect(isRecordingPiece(video(REC), false)).toBe(false);
+    expect(isRecordingPiece(new ImageElement("https://cdn/x.png", CANVAS), true)).toBe(false);
+    expect(isRecordingPiece(new TextElement("hi"), true)).toBe(false);
+  });
+});
+
+describe("isInsertedElement: isInsertedClip, safe on a duck-typed selection", () => {
+  it("reads the flag on a real element", () => {
+    expect(isInsertedElement(video(CLIP, true))).toBe(true);
+    expect(isInsertedElement(video(CLIP))).toBe(false);
+  });
+
+  it("an object without getType or getProps is never an insert, and never throws", () => {
+    // The app's eye-contact row test hands the panel a bare { getProps, getStart, getEnd, getTrackId }.
+    expect(isInsertedElement({ getProps: () => ({ [INSERTED_CLIP_KEY]: true }) })).toBe(false);
+    expect(isInsertedElement({ getType: () => "video" })).toBe(false);
+    expect(isInsertedElement(null)).toBe(false);
+    expect(isInsertedElement(undefined)).toBe(false);
+    expect(isInsertedElement({ getType: () => "video", getProps: () => ({ [INSERTED_CLIP_KEY]: true }) })).toBe(true);
+  });
+});
+
+describe("insertedClipLabel: the file name, never the storage id", () => {
+  it("drops the upload's UUID prefix and decodes the name", () => {
+    expect(insertedClipLabel(video(CLIP, true))).toBe("Beach day.mp4");
+  });
+
+  it("keeps a name with no UUID prefix as it is (a proxied Public clip)", () => {
+    expect(insertedClipLabel(video("https://cdn.example.com/media/org-1/pexels-7.mp4", true))).toBe("pexels-7.mp4");
+    expect(insertedClipLabel(video("https://cdn.example.com/media/org-1/0193abcd_clip.mp4", true))).toBe(
+      "0193abcd_clip.mp4"
+    );
+  });
+
+  it("ignores the query and the hash", () => {
+    expect(insertedClipLabel(video("https://cdn.example.com/media/o/clip.mov?v=2#t=1", true))).toBe("clip.mov");
+  });
+
+  it("a src with no file name, or a broken escape, still gives words", () => {
+    expect(insertedClipLabel(video("https://cdn.example.com/", true))).toBe("Inserted clip");
+    expect(insertedClipLabel(video("https://cdn.example.com/media/o/50%off.mp4", true))).toBe("50%off.mp4");
+  });
+
+  it("the class name is the one the stylesheet styles", () => {
+    expect(INSERTED_CLIP_CLASS).toBe("twick-inserted-clip");
+  });
+});
+
+describe("canLiftForReorder: an inserted clip never lifts (the engine refuses to reorder it)", () => {
+  const base = { onMainTrack: true, locked: false, selectedCount: 1, mainTrackElementCount: 3 };
+
+  it("a recording piece lifts", () => {
+    expect(canLiftForReorder({ ...base, element: video(REC) })).toBe(true);
+  });
+
+  it("an inserted clip does not, so no ghost and no caret", () => {
+    expect(canLiftForReorder({ ...base, element: video(CLIP, true) })).toBe(false);
+  });
+
+  it("today's rules still hold: off main, locked, a multi-selection, under two clips, not a video", () => {
+    expect(canLiftForReorder({ ...base, onMainTrack: false, element: video(REC) })).toBe(false);
+    expect(canLiftForReorder({ ...base, locked: true, element: video(REC) })).toBe(false);
+    expect(canLiftForReorder({ ...base, selectedCount: 2, element: video(REC) })).toBe(false);
+    expect(canLiftForReorder({ ...base, mainTrackElementCount: 1, element: video(REC) })).toBe(false);
+    expect(canLiftForReorder({ ...base, mainTrackElementCount: undefined, element: video(REC) })).toBe(false);
+    expect(canLiftForReorder({ ...base, element: new ImageElement("https://cdn/x.png", CANVAS) })).toBe(false);
+  });
+});

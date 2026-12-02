@@ -16,6 +16,7 @@ import { getTrackOrSeparatorAt, type DropTarget } from "../../utils/drop-target"
 import { useTimeScale, createTimeScale, LABEL_WIDTH, SEPARATOR_HEIGHT } from "../../helpers/time-scale";
 import { getSnapTargets as computeSnapTargets } from "../../helpers/snap-targets";
 import { isMainVideoTrack } from "../../helpers/editor.utils";
+import { reorderSlotAt } from "../../helpers/timeline-caret";
 import { DRAG_TYPE } from "../../helpers/constants";
 import type { Size } from "@twick/timeline";
 import type { ChapterMarker } from "@twick/timeline";
@@ -25,6 +26,41 @@ import type { PickedMediaRange } from "../../helpers/media-range";
 /** Width of sticky left area (add track button + track headers) in pixels */
 // LABEL_WIDTH and SEPARATOR_HEIGHT imported from ../../helpers/time-scale (single source of truth)
 const TRACK_HEIGHT = 44;
+
+/**
+ * The orange insertion caret over one track row (content X of its boundary, top of the row): the
+ * drag-to-reorder slot, and the insert-a-clip landing time. Display only, never interactive.
+ */
+function InsertionCaret({ x, top, testId }: { x: number; top: number; testId?: string }) {
+  return (
+    <div
+      data-testid={testId}
+      style={{
+        position: "absolute",
+        left: x - 1,
+        top,
+        width: 2,
+        height: TRACK_HEIGHT,
+        background: "#f97316",
+        zIndex: 55,
+        pointerEvents: "none",
+      }}
+    >
+      <div
+        style={{
+          position: "absolute",
+          top: -5,
+          left: -4,
+          width: 0,
+          height: 0,
+          borderLeft: "5px solid transparent",
+          borderRight: "5px solid transparent",
+          borderTop: "6px solid #f97316",
+        }}
+      />
+    </div>
+  );
+}
 
 function TimelineView({
   zoomLevel,
@@ -147,39 +183,19 @@ function TimelineView({
 
   /**
    * Slot math (pointer-based, not ghost-edge-based): map clientX → content time, then to an
-   * insertion slot between sorted main-track clips (midpoint rule). Returns null when the pointer
-   * resolves to an identity slot (dropping there changes nothing — caret hidden, drop no-ops).
+   * insertion slot between sorted main-track clips (midpoint rule, helpers/timeline-caret.ts
+   * reorderSlotAt). Returns null when the pointer resolves to an identity slot (dropping there
+   * changes nothing — caret hidden, drop no-ops), and always for an inserted clip, which the engine
+   * refuses to reorder (it never lifts either: canLiftForReorder).
    */
   const computeReorderSlot = (clientX: number, draggedId: string): { slot: number; x: number } | null => {
     const rect = timelineContentRef.current?.getBoundingClientRect();
     if (!rect) return null;
     const main = (tracks || []).find((t) => isMainVideoTrack(t));
     if (!main) return null;
-    const els = [...main.getElements()].sort((a, b) => a.getStart() - b.getStart());
-    const N = els.length;
-    if (N < 2) return null;
-    const i = els.findIndex((el) => el.getId() === draggedId);
-    if (i === -1) return null;
     const scale = createTimeScale(zoomLevel, duration);
-    const t = scale.contentXToTime(clientX - rect.left);
-    let slot: number;
-    const lastEnd = els[N - 1].getEnd();
-    if (t <= 0) slot = 0;
-    else if (t >= lastEnd) slot = N;
-    else {
-      slot = N;
-      for (let j = 0; j < N; j++) {
-        const sj = els[j].getStart();
-        const ej = els[j].getEnd();
-        if (t < ej) {
-          slot = t < (sj + ej) / 2 ? j : j + 1;
-          break;
-        }
-      }
-    }
-    if (slot === i || slot === i + 1) return null; // identity — hidden caret, no-op drop
-    const boundaryTime = slot === 0 ? 0 : els[slot - 1].getEnd();
-    return { slot, x: scale.timeToContentX(boundaryTime) };
+    const found = reorderSlotAt(main.getElements(), draggedId, scale.contentXToTime(clientX - rect.left));
+    return found ? { slot: found.slot, x: scale.timeToContentX(found.boundaryTime) } : null;
   };
 
   const clearReorderVisuals = () => {
@@ -761,36 +777,18 @@ function TimelineView({
         {caret != null && (() => {
           const mainIdx = (tracks || []).findIndex((t) => isMainVideoTrack(t));
           if (mainIdx < 0) return null;
-          const top = SEPARATOR_HEIGHT + mainIdx * timeScale.trackStride;
-          return (
-            <div
-              style={{
-                position: "absolute",
-                left: caret.x - 1,
-                top,
-                width: 2,
-                height: TRACK_HEIGHT,
-                background: "#f97316",
-                zIndex: 55,
-                pointerEvents: "none",
-              }}
-            >
-              <div
-                style={{
-                  position: "absolute",
-                  top: -5,
-                  left: -4,
-                  width: 0,
-                  height: 0,
-                  borderLeft: "5px solid transparent",
-                  borderRight: "5px solid transparent",
-                  borderTop: "6px solid #f97316",
-                }}
-              />
-            </div>
-          );
+          return <InsertionCaret x={caret.x} top={SEPARATOR_HEIGHT + mainIdx * timeScale.trackStride} />;
         })()}
-        {preview && (
+        {/* Insert a clip into the video: the SAME caret, while a library video is over the video
+            track with insert offered, at the time the clip will land (useTimelineDrop). */}
+        {preview?.insert && (
+          <InsertionCaret
+            x={timeScale.timeToContentX(preview.timeSec)}
+            top={SEPARATOR_HEIGHT + preview.trackIndex * timeScale.trackStride}
+            testId="timeline-insert-caret"
+          />
+        )}
+        {preview && !preview.insert && (
           <div
             className="twick-drop-preview"
             style={{

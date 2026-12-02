@@ -40,6 +40,7 @@ import {
   insertClipElement,
   insertClipMessage,
   insertHintFor,
+  insertOfferFor,
   isInsertableFormat,
   isStoredMediaUrl,
 } from "./insert-clip";
@@ -691,5 +692,108 @@ describe("switch off: a layer add builds exactly today's element", () => {
     expect(pick).toEqual({ kind: "cancel" });
     expect(failures()).toBe(1);
     expect(err).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("R23: a file that cannot be inserted says why (insertBlocked), never with the hint", () => {
+  it("insertOfferFor: switch off, nothing at all", () => {
+    expect(insertOfferFor({ url: CLIP })).toStrictEqual({});
+    expect(insertOfferFor({ url: "https://cdn/x/clip.mkv" }, "insert")).toStrictEqual({});
+    expect(insertOfferFor({ url: "blob:https://app/abc" })).toStrictEqual({});
+    win[INSERT_CLIP_ENABLED_FLAG] = "true";
+    expect(insertOfferFor({ url: "https://cdn/x/clip.mkv" })).toStrictEqual({});
+  });
+
+  it("insertOfferFor, switch on: an eligible file still gets the hint, as before", () => {
+    enableInsert();
+    expect(insertOfferFor({ url: CLIP })).toStrictEqual({ mode: "layer" });
+    expect(insertOfferFor({ url: CLIP }, "insert")).toStrictEqual({ mode: "insert" });
+    expect(insertOfferFor({ url: "https://cdn/x/noext", contentType: "video/webm" })).toStrictEqual({ mode: "layer" });
+  });
+
+  it("insertOfferFor, switch on: the format reason (not MP4, MOV or WebM)", () => {
+    enableInsert();
+    expect(insertOfferFor({ url: "https://cdn/x/clip.mkv" })).toStrictEqual({ insertBlocked: "format" });
+    expect(insertOfferFor({ url: CLIP, contentType: "video/x-msvideo" }, "insert")).toStrictEqual({
+      insertBlocked: "format",
+    });
+  });
+
+  it("insertOfferFor, switch on: the source reason (blob:, http:, a signed link)", () => {
+    enableInsert();
+    expect(insertOfferFor({ url: "blob:https://app/abc", contentType: "video/mp4" })).toStrictEqual({
+      insertBlocked: "source",
+    });
+    expect(insertOfferFor({ url: "http://cdn.example.com/media/o/a.mp4" })).toStrictEqual({ insertBlocked: "source" });
+    expect(insertOfferFor({ url: `${CLIP}?X-Amz-Signature=abc` }, "insert")).toStrictEqual({ insertBlocked: "source" });
+    // Both wrong: the source is named (the builder checks it first, so the two agree).
+    expect(insertOfferFor({ url: "blob:https://app/clip.mkv" })).toStrictEqual({ insertBlocked: "source" });
+  });
+
+  it("insertHintFor is unchanged: the offer's hint", () => {
+    enableInsert();
+    expect(insertHintFor({ url: "https://cdn/x/clip.mkv" })).toBeUndefined();
+    expect(insertHintFor({ url: "blob:https://app/abc" })).toBeUndefined();
+    expect(insertHintFor({ url: CLIP }, "insert")).toBe("insert");
+  });
+
+  it("pickMediaRange: switch on, the reason goes over instead of the hint", async () => {
+    enableInsert();
+    const bridge = vi.fn(async () => null);
+    win[PICK_MEDIA_RANGE_BRIDGE] = bridge;
+    await pickMediaRange({ url: CLIP, name: "clip.mkv", insertBlocked: "format" });
+    await pickMediaRange({ url: CLIP, insertBlocked: "source" });
+    await pickMediaRange({ url: CLIP, mode: "layer" });
+    expect(bridge.mock.calls).toEqual([
+      [{ url: CLIP, name: "clip.mkv", insertBlocked: "format" }],
+      [{ url: CLIP, insertBlocked: "source" }],
+      [{ url: CLIP, mode: "layer" }],
+    ]);
+  });
+
+  it("pickMediaRange: never both; a reason wins over a hint handed with it, and an insert answer is then a cancel", async () => {
+    enableInsert();
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const bridge = vi.fn(async () => ({ inSec: 1, outSec: 3, mode: "insert", fit: "fit" }));
+    win[PICK_MEDIA_RANGE_BRIDGE] = bridge;
+    const pick = await pickMediaRange({ url: CLIP, mode: "insert", insertBlocked: "format" });
+    expect(bridge.mock.calls).toEqual([[{ url: CLIP, insertBlocked: "format" }]]);
+    expect(pick).toEqual({ kind: "cancel" });
+    expect(failures()).toBe(1);
+    expect(err).toHaveBeenCalledTimes(1);
+  });
+
+  it("pickMediaRange: a blocked request still adds a Play on top pick", async () => {
+    enableInsert();
+    win[PICK_MEDIA_RANGE_BRIDGE] = vi.fn(async () => ({ inSec: 1, outSec: 3, mode: "layer" }));
+    const pick = await pickMediaRange({ url: CLIP, insertBlocked: "source" });
+    expect(pick).toEqual({ kind: "range", inSec: 1, outSec: 3, mode: "layer" });
+  });
+
+  it("pickMediaRange: switch off, no reason is sent (today's request), and an unknown reason is never sent", async () => {
+    const bridge = vi.fn(async () => null);
+    win[PICK_MEDIA_RANGE_BRIDGE] = bridge;
+    await pickMediaRange({ url: CLIP, insertBlocked: "format" });
+    enableInsert();
+    await pickMediaRange({ url: CLIP, insertBlocked: "nope" as never });
+    expect(bridge.mock.calls).toEqual([[{ url: CLIP }], [{ url: CLIP }]]);
+  });
+
+  it("addDroppedUpload takes the whole offer: the reason reaches the picker", async () => {
+    enableInsert();
+    const bridge = vi.fn(async () => ({ inSec: 1, outSec: 4, mode: "layer" }));
+    win[PICK_MEDIA_RANGE_BRIDGE] = bridge;
+    const adds: unknown[] = [];
+    await addDroppedUpload(
+      { type: "video", url: "https://cdn.example.com/media/o/clip.avi", name: "clip.avi" },
+      async (range) => {
+        adds.push(range);
+      },
+      insertOfferFor({ url: "https://cdn.example.com/media/o/clip.avi", contentType: "video/x-msvideo" })
+    );
+    expect(bridge.mock.calls[0]).toEqual([
+      { url: "https://cdn.example.com/media/o/clip.avi", name: "clip.avi", insertBlocked: "format" },
+    ]);
+    expect(adds).toStrictEqual([{ inSec: 1, outSec: 4, mode: "layer" }]);
   });
 });

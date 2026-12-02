@@ -200,6 +200,7 @@ export {
   insertClipElement,
   addInsertedClip,
   insertHintFor,
+  insertOfferFor,
   contentTypeOf,
   isInsertableFormat,
   isStoredMediaUrl,
@@ -207,7 +208,34 @@ export {
   insertClipMessage,
   INSERT_CLIP_REFUSED_EVENT,
 } from "./helpers/insert-clip";
-export type { InsertClipRefusal, InsertClipSource, InsertClipOutcome } from "./helpers/insert-clip";
+export type { InsertClipRefusal, InsertClipSource, InsertClipOutcome, InsertOffer } from "./helpers/insert-clip";
+export type { InsertBlockedReason } from "./helpers/media-range";
+// Insert a clip into the video, the timeline side: a panel tile's drag (its kind rides as a drag
+// type, readable while dragging: the studio panels call setTimelineDropMedia), what a drag over a
+// row shows (the insert caret on the video track) and what its drop asks the picker, where the
+// insert caret lands, the reorder caret (never for an insert), what a main-track element IS for the
+// timeline's look (a recording piece, or an inserted clip drawn as a clip; the studio's eye-contact
+// row asks isInsertedElement). Exported for the studio and FOR TESTING: the app suite executes them
+// against the shipped dist.
+export {
+  TIMELINE_DROP_KIND_PREFIX,
+  timelineDropKindType,
+  setTimelineDropMedia,
+  draggedMediaKind,
+  offersInsertDrop,
+  timelineDragOver,
+  timelineDropPickItem,
+} from "./helpers/insert-drop";
+export type { TimelineDropPayload, TimelineDragOver } from "./helpers/insert-drop";
+export { insertLandingTime, reorderSlotAt } from "./helpers/timeline-caret";
+export {
+  INSERTED_CLIP_CLASS,
+  INSERTED_CLIP_FALLBACK_COLOR,
+  isInsertedElement,
+  isRecordingPiece,
+  insertedClipLabel,
+  canLiftForReorder,
+} from "./helpers/recording-piece";
 // The playhead a press reads (split and delete at the playhead, insert at the playhead).
 export { playheadTimeSec } from "./helpers/playhead-time";
 export {

@@ -10,19 +10,23 @@ import {
   ValidationError,
   VALIDATION_ERROR_CODE,
 } from "@twick/timeline";
-import { canDropElementOnTrack, isMainVideoTrack } from "../helpers/editor.utils";
+import { canDropElementOnTrack } from "../helpers/editor.utils";
 import { getAssetTypeFromFile, DroppableAssetType } from "../helpers/asset-type";
 import { TIMELINE_DROP_MEDIA_TYPE } from "../helpers/constants";
 import { createTimeScale } from "../helpers/time-scale";
 import {
   applyMediaRange,
   hasMediaRangePicker,
+  isInsertPick,
   pickMediaRange,
   placeKeepingLength,
   rangeOfPick,
   type MediaAddMode,
   type PickedMediaRange,
 } from "../helpers/media-range";
+import { addInsertedClip, type InsertOffer } from "../helpers/insert-clip";
+import { draggedMediaKind, timelineDragOver, timelineDropPickItem } from "../helpers/insert-drop";
+import { insertLandingTime } from "../helpers/timeline-caret";
 import type { Size } from "@twick/timeline";
 
 export interface DropPreview {
@@ -30,6 +34,12 @@ export interface DropPreview {
   timeSec: number;
   /** Approximate width for preview (based on default duration) */
   widthPct: number;
+  /**
+   * Insert a clip into the video: true while a library video is over the video track with insert
+   * offered. The view then draws the orange insert caret at `timeSec` (where the clip will land,
+   * insertLandingTime) on that row, never the rectangle.
+   */
+  insert?: boolean;
 }
 
 const DEFAULT_DROP_DURATION = 5;
@@ -121,18 +131,24 @@ export function useTimelineDrop({
       const pos = computePosition(e.clientX, e.clientY);
       if (pos) {
         const track = tracks[pos.trackIndex] ?? null;
-        // Never advertise a landing spot the drop gate always rejects: the asset type is
-        // unreadable during dragover (HTML5 keeps dataTransfer contents drop-only), but the
-        // main recording track and caption/scene tracks reject EVERY new-media type
-        // (canDropElementOnTrack in handleDropOnTimeline re-routes to a fresh track), so a
-        // preview rectangle on those rows would promise a drop that will not happen there —
-        // same principle as the caption separator-highlight suppression.
-        const alwaysRejects =
-          track != null &&
-          (isMainVideoTrack(track) ||
-            track.getType() === TRACK_TYPES.CAPTION ||
-            track.getType() === TRACK_TYPES.SCENE);
-        if (alwaysRejects) {
+        // Never advertise a landing spot the drop gate always rejects: the payload is unreadable
+        // during dragover (HTML5 keeps dataTransfer contents drop-only), but the main recording
+        // track and caption/scene tracks reject EVERY new-media type (canDropElementOnTrack in
+        // handleDropOnTimeline re-routes to a fresh track), so a preview rectangle on those rows
+        // would promise a drop that will not happen there — same principle as the caption
+        // separator-highlight suppression. The one exception (insert a clip into the video): a
+        // panel tile marks its kind as a drag TYPE (readable now), and a VIDEO over the video track
+        // with insert offered shows the insert caret where the clip will land (timelineDragOver).
+        const kind = hasPanelMedia ? draggedMediaKind(e.dataTransfer.types) : null;
+        const shows = timelineDragOver(track, kind);
+        if (shows === "insert" && track) {
+          setPreview({
+            trackIndex: pos.trackIndex,
+            timeSec: insertLandingTime(track.getElements(), pos.timeSec),
+            widthPct: 0,
+            insert: true,
+          });
+        } else if (shows === "reject") {
           setPreview(null);
         } else if (track || tracks.length === 0) {
           setPreview({
@@ -181,10 +197,13 @@ export function useTimelineDrop({
         if (!data) return;
         // A video asks the host which part to add, on the RAW url (a Public item is proxied only
         // after Add, so a cancel costs no proxy call). The drag payload's name is made up
-        // (`pexels-<id>.mp4`), so the picker gets none.
+        // (`pexels-<id>.mp4`), so the picker gets none. Dropped on the video track with insert
+        // offered, the window opens on the insert (or says why this file can't be inserted), and
+        // an insert pick goes into the video at the drop time (dropMediaOnTimeline); anywhere else
+        // the request is today's.
         let range: PickedMediaRange | undefined;
         if (data.type === "video") {
-          const pick = await pickMediaRange({ url: data.url });
+          const pick = await pickMediaRange(timelineDropPickItem(track, data));
           if (pick.kind === "cancel") return;
           range = rangeOfPick(pick);
         }
@@ -314,19 +333,21 @@ export function parsePanelDrop(
  * by design. With no picker, and for any other type, the add runs as before and settles after the
  * add. A failed add is logged and surfaced.
  *
- * `mode` is the insert hint (insertHintFor) from a path that can insert (the canvas); absent, the
- * picker is asked exactly as before. `add` gets the whole pick, so an insert pick reaches it.
+ * `offer` is the insert offer (insertOfferFor: the hint, or the reason a file cannot be inserted)
+ * from a path that can insert (the canvas), or the bare hint; absent, the picker is asked exactly as
+ * before. `add` gets the whole pick, so an insert pick reaches it.
  */
 export async function addDroppedUpload(
   file: { type: DroppableAssetType; url: string; name: string },
   add: (range: PickedMediaRange | undefined) => Promise<void>,
-  mode?: MediaAddMode
+  offer?: MediaAddMode | InsertOffer
 ): Promise<void> {
   let range: PickedMediaRange | undefined;
   const picks = file.type === "video" && hasMediaRangePicker();
   if (picks) {
     window.dispatchEvent(new CustomEvent("twick-media-add-done"));
-    const pick = await pickMediaRange({ url: file.url, name: file.name, mode });
+    const fields: InsertOffer = typeof offer === "string" ? { mode: offer } : offer ?? {};
+    const pick = await pickMediaRange({ url: file.url, name: file.name, ...fields });
     if (pick.kind === "cancel") return;
     range = rangeOfPick(pick);
   }
@@ -390,6 +411,18 @@ export async function dropMediaOnTimeline(
   setSelectedItem: (el: TrackElement) => void
 ): Promise<void> {
   const { track, timeSec, type, url, range } = params;
+  // Insert a clip into the video: an insert pick (offered only for a video dropped on the video
+  // track, timelineDropPickItem) goes INTO the main track at the drop time through the one shared
+  // insert (helpers/insert-clip.ts: one undo entry; the engine's own landing rules apply). It
+  // announces its own refusal or failure and never rejects; it never lands on a layer row.
+  if (type === "video" && isInsertPick(range)) {
+    const outcome = await addInsertedClip(editor, { url }, range, videoResolution, timeSec);
+    if (outcome.inserted) {
+      setSelectedItem(outcome.element);
+      editor.refresh();
+    }
+    return;
+  }
   const element = createElementFromDrop(type, url, videoResolution, range);
   placeKeepingLength(element, timeSec);
 

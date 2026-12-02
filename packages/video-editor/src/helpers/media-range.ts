@@ -48,16 +48,30 @@ export interface PickedMediaRange {
 export const PICK_MEDIA_RANGE_BRIDGE = "__twick_pick_media_range";
 
 /**
+ * Why a path that offers insert cannot offer it for THIS file (R23), so the window can show its
+ * insert action disabled with a short reason: `format` (not MP4, MOV or WebM) or `source` (not a
+ * stored https media url: a blob:, http: or signed link). See insertOfferFor in helpers/insert-clip.ts.
+ */
+export type InsertBlockedReason = "format" | "source";
+
+const isInsertBlockedReason = (v: unknown): v is InsertBlockedReason => v === "format" || v === "source";
+
+/**
  * What the picker is shown. `name` only when it is the file's real name (drag payloads have none).
  * `mode` is a hint: which action the window opens on. Its PRESENCE is what offers insert: it is
  * sent only while the insert switch is on (isInsertClipEnabled), and a caller passes it only for a
  * file that can be inserted (insertHintFor in helpers/insert-clip.ts). No `mode` key: the window
  * shows today's add only.
+ *
+ * `insertBlocked` (R23) replaces the hint when the path offers insert but this file cannot be
+ * inserted; it is sent only while the switch is on, and never with `mode` (a request that names a
+ * reason sends no hint). Callers get both fields, exclusively, from insertOfferFor.
  */
 export interface PickMediaRangeItem {
   url: string;
   name?: string;
   mode?: MediaAddMode;
+  insertBlocked?: InsertBlockedReason;
 }
 
 /** `whole`: no picker (a non-app host), add the whole clip as before. `cancel`: add nothing. */
@@ -112,14 +126,19 @@ const rangeFields = (r: PickedMediaRange): PickedMediaRange => {
  *   only when this request offered insert (it carried the hint) and the answer has a real `fit`
  *   (`fit`, `fill` or `blur`); otherwise it is a loud cancel too, never a layer the creator did
  *   not choose.
+ * - Switch ON and a real `insertBlocked` reason (R23): the reason goes over INSTEAD of the hint,
+ *   never both, so the request does not offer insert (a reason handed with a hint wins: the build
+ *   would refuse that file anyway). Switch OFF, the reason is never sent.
  */
 export async function pickMediaRange(item: PickMediaRangeItem): Promise<MediaRangePick> {
   const bridge = pickerBridge();
   if (!bridge) return { kind: "whole" };
   const insertOn = isInsertClipEnabled();
-  const offersInsert = insertOn && isMediaAddMode(item.mode);
+  const blocked = insertOn && isInsertBlockedReason(item.insertBlocked) ? item.insertBlocked : undefined;
+  const offersInsert = insertOn && !blocked && isMediaAddMode(item.mode);
   const request: PickMediaRangeItem = item.name ? { url: item.url, name: item.name } : { url: item.url };
   if (offersInsert) request.mode = item.mode;
+  else if (blocked) request.insertBlocked = blocked;
   try {
     const answer: unknown = await bridge(request);
     if (answer === null) return { kind: "cancel" };

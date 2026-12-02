@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { isInsertedElement } from "@twick/video-editor";
 import type { PropertiesPanelProps } from "../../types";
 import { PropertyRow } from "./property-row";
 
@@ -37,6 +38,9 @@ export function EyeContactProps({ selectedElement }: PropertiesPanelProps) {
   if (!bridge?.active || !selectedElement) return null;
   // B-roll and overlays are not the recording eye contact corrected.
   if (selectedElement.getTrackId?.() !== bridge.mainTrackId) return null;
+  // Nor is an inserted clip, though it sits on the main track: it plays its own file, and the
+  // exclusions are RECORDING source windows (insert a clip into the video).
+  if (isInsertedElement(selectedElement)) return null;
 
   const props = selectedElement.getProps?.() ?? {};
   const rate = Number(props.playbackRate) || 1;

@@ -29,7 +29,7 @@
  */
 
 import { Wand2, Plus, Volume2, Play, Pause } from "lucide-react";
-import { TIMELINE_DROP_MEDIA_TYPE } from "@twick/video-editor";
+import { setTimelineDropMedia } from "@twick/video-editor";
 import UrlInput from "../shared/url-input";
 import type { AudioPanelProps } from "../../types/media-panel";
 import { useAudioPreview } from "../../hooks/use-audio-preview";
@@ -67,16 +67,15 @@ export const AudioPanel = ({
               // (silent data loss). To swap a source, use an explicit replace affordance, not a click.
               onDoubleClick={() => onItemSelect(item, true)}
               onDragStart={(e) => {
-                e.dataTransfer.setData(
-                  TIMELINE_DROP_MEDIA_TYPE,
-                  JSON.stringify({
-                    type: "audio",
-                    url: item.url,
-                    // Public items must proxy before entering the timeline (drop path resolves it).
-                    needsProxy: !!dragNeedsProxy,
-                    name: `pexels-${item.id}.mp3`,
-                  })
-                );
+                // The payload exactly as before, plus the tile's kind as a drag type the timeline
+                // can read while dragging (a video over the video track can be inserted).
+                setTimelineDropMedia(e.dataTransfer, {
+                  type: "audio",
+                  url: item.url,
+                  // Public items must proxy before entering the timeline (drop path resolves it).
+                  needsProxy: !!dragNeedsProxy,
+                  name: `pexels-${item.id}.mp3`,
+                });
                 e.dataTransfer.effectAllowed = "copy";
               }}
               className="media-list-item media-item-draggable"

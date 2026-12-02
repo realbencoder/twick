@@ -2,7 +2,7 @@ import { useCallback } from "react";
 import { getAssetTypeFromFile, DroppableAssetType } from "../helpers/asset-type";
 import { TIMELINE_DROP_MEDIA_TYPE } from "../helpers/constants";
 import { isInsertPick, pickMediaRange, rangeOfPick, type PickedMediaRange } from "../helpers/media-range";
-import { insertHintFor } from "../helpers/insert-clip";
+import { insertOfferFor } from "../helpers/insert-clip";
 import {
   addDroppedUpload,
   parsePanelDrop,
@@ -75,10 +75,11 @@ export function useCanvasDrop({
         if (!data) return;
         // A video asks the host which part to add, on the RAW url, before any proxy (a cancel
         // costs no proxy call). The drag payload's name is made up, so the picker gets none. The
-        // canvas lands at the playhead, so it offers insert (the hint; none with the switch off).
+        // canvas lands at the playhead, so it offers insert (insertOfferFor: the hint, or the reason
+        // this file can't be inserted, R23; neither with the switch off).
         let range: PickedMediaRange | undefined;
         if (data.type === "video") {
-          const pick = await pickMediaRange({ url: data.url, mode: insertHintFor({ url: data.url }) });
+          const pick = await pickMediaRange({ url: data.url, ...insertOfferFor({ url: data.url }) });
           if (pick.kind === "cancel") return;
           range = rangeOfPick(pick);
         }
@@ -105,8 +106,8 @@ export function useCanvasDrop({
         // in-session and on restore (audit persistence trace).
         const uploadedUrl = await uploadDroppedFile(file);
         if (!uploadedUrl) return;
-        const hint =
-          detectedType === "video" ? insertHintFor({ url: uploadedUrl, contentType: file.type }) : undefined;
+        const offer =
+          detectedType === "video" ? insertOfferFor({ url: uploadedUrl, contentType: file.type }) : undefined;
         await addDroppedUpload(
           { type: detectedType, url: uploadedUrl, name: file.name },
           (range) =>
@@ -118,7 +119,7 @@ export function useCanvasDrop({
               range,
               ...(isInsertPick(range) ? { contentType: file.type } : {}),
             }),
-          hint
+          offer
         );
         return;
       }

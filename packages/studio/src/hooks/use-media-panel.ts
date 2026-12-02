@@ -9,7 +9,7 @@ import {
   applyMediaRange,
   buildInsertedClipElement,
   contentTypeOf,
-  insertHintFor,
+  insertOfferFor,
   isInsertPick,
   pickMediaRange,
 } from "@twick/video-editor";
@@ -95,7 +95,8 @@ export const useMediaPanel = (
    * no picker (a non-app host) adds the whole clip, as before.
    *
    * Insert a clip into the video: the picker is offered insert (the `mode` hint) only while the
-   * host's switch is on and the file can be inserted (insertHintFor). An insert pick builds the
+   * host's switch is on and the file can be inserted, or told why not (insertOfferFor: the hint,
+   * or the reason the window shows on its disabled insert, R23). An insert pick builds the
    * flagged element (buildInsertedClipElement: refused with words for a file that is not MP4, MOV
    * or WebM, or not stored) and hands it to `addElement`, whose useEditorManager ripples it into
    * the main track at the playhead. Any other pick is today's layer add, unchanged.
@@ -106,7 +107,7 @@ export const useMediaPanel = (
     if (type === "video") {
       const source = { url: item.url, contentType: contentTypeOf(item) };
       const choice =
-        pick ?? (await pickMediaRange({ url: item.url, name: item.name, mode: insertHintFor(source) }));
+        pick ?? (await pickMediaRange({ url: item.url, name: item.name, ...insertOfferFor(source) }));
       if (choice.kind === "cancel") return;
       if (isInsertPick(choice)) {
         const inserted = buildInsertedClipElement(source, choice, videoResolution);

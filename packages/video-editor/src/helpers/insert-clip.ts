@@ -13,6 +13,7 @@ import {
   applyMediaRange,
   isInsertClipEnabled,
   isInsertPick,
+  type InsertBlockedReason,
   type MediaAddMode,
   type PickedMediaRange,
 } from "./media-range";
@@ -179,17 +180,33 @@ export interface InsertClipSource {
 }
 
 /**
- * The `mode` hint for the picker (PickMediaRangeItem.mode): `mode` when insert can be offered for
- * this file, else undefined (the window shows today's add only). Offered only with the switch on
- * (isInsertClipEnabled), for a stored url (isStoredMediaUrl) of an MP4, MOV or WebM
- * (isInsertableFormat), so the window never offers an insert the build would refuse. `layer` opens
- * the window on "Play on top"; `insert` (a drag onto the video track) opens it on the insert.
+ * The insert fields of a picker request (PickMediaRangeItem) from a path that offers insert, at
+ * most one of them, never both (R23):
+ * - `{}` with the switch off (isInsertClipEnabled): the request is exactly today's;
+ * - `{ insertBlocked: "source" }` when the url is not a stored https media url (isStoredMediaUrl:
+ *   blob:, http:, a signed link), checked first, as the builder checks it;
+ * - `{ insertBlocked: "format" }` when the file is not MP4, MOV or WebM (isInsertableFormat);
+ * - `{ mode }` otherwise: the hint, so the window never offers an insert the build would refuse.
+ *   `layer` opens the window on "Play on top"; `insert` (a drag onto the video track) on the insert.
+ * Spread it into the request: `pickMediaRange({ url, ...insertOfferFor(item) })`. A path that does
+ * not offer insert at all (a drop on an overlay row) sends neither.
+ */
+export type InsertOffer = { mode?: MediaAddMode; insertBlocked?: InsertBlockedReason };
+
+export function insertOfferFor(item: InsertClipSource, mode: MediaAddMode = "layer"): InsertOffer {
+  if (!isInsertClipEnabled()) return {};
+  if (!isStoredMediaUrl(item.url)) return { insertBlocked: "source" };
+  if (!isInsertableFormat(item.url, item.contentType)) return { insertBlocked: "format" };
+  return { mode };
+}
+
+/**
+ * The `mode` hint alone (PickMediaRangeItem.mode): insertOfferFor's hint, else undefined (the
+ * window shows today's add only). Offered only with the switch on, for a stored url of an MP4, MOV
+ * or WebM.
  */
 export function insertHintFor(item: InsertClipSource, mode: MediaAddMode = "layer"): MediaAddMode | undefined {
-  if (!isInsertClipEnabled()) return undefined;
-  if (!isStoredMediaUrl(item.url)) return undefined;
-  if (!isInsertableFormat(item.url, item.contentType)) return undefined;
-  return mode;
+  return insertOfferFor(item, mode).mode;
 }
 
 /** An insert's volume: clamped into [0, 1]; missing or not a finite number is 1 (full). */

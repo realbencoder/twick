@@ -203,6 +203,38 @@
   border-radius: 0 4px 4px 0;
 }
 
+/* INSERT A CLIP INTO THE VIDEO: a clip the creator inserted into the main track. It must read as
+   "a clip that plays instead of me", never as the recording, so it carries none of the recording's
+   frames, waveform or marks: a calm slate blue (the inline background reads this variable, with the
+   same colour as its fallback) under a soft diagonal weave, a cool border, and a film mark with the
+   file name as its label. Selected, the shared white selection border still wins. */
+.twick-inserted-clip {
+  --twick-inserted-clip-bg: #4b5f7d;
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.07) 0px,
+    rgba(255, 255, 255, 0.07) 6px,
+    rgba(255, 255, 255, 0) 6px,
+    rgba(255, 255, 255, 0) 12px
+  );
+}
+
+.twick-inserted-clip.twick-track-element-default {
+  border-color: #94a3b8;
+}
+
+.twick-inserted-clip .twick-track-element-content {
+  gap: 0.25rem;
+  color: #f1f5f9;
+  font-weight: 500;
+}
+
+.twick-inserted-clip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .twick-track-element-frame-effect {
   position: absolute;
   flex: 1;

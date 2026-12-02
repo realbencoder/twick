@@ -37,7 +37,15 @@ import {
   TIMELINE_SCROLL_SELECTOR,
   type StripWindow,
 } from "../../helpers/strip-window";
-import { Volume2, VolumeX, EyeOff } from "lucide-react";
+import {
+  INSERTED_CLIP_CLASS,
+  INSERTED_CLIP_FALLBACK_COLOR,
+  canLiftForReorder,
+  insertedClipLabel,
+  isInsertedElement,
+  isRecordingPiece,
+} from "../../helpers/recording-piece";
+import { Volume2, VolumeX, EyeOff, Film } from "lucide-react";
 import "../../styles/timeline.css";
 
 // Thumbnail cache keyed by SOURCE (not element id) so split-clone siblings sharing a src reuse one
@@ -151,6 +159,12 @@ export const TrackElementView = memo(({
 }: TrackElementViewProps) => {
   const ref = useRef<HTMLDivElement>(null);
   const dragType = useRef<string | null>(null);
+  // Insert a clip into the video: the main track holds the recording AND inserted clips. Every
+  // recording-only decoration below (waveform, filmstrip, silence bands, eye-contact marks, the
+  // tail clamp) keys on `recordingPiece`, never on `isMainVideoTrack`; an inserted clip is drawn as
+  // a clip instead (helpers/recording-piece.ts).
+  const insertedBlock = isInsertedElement(element);
+  const recordingPiece = isRecordingPiece(element, isMainVideoTrack);
   const lastPosRef = useRef<{ start: number; end: number } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [thumbUrl, setThumbUrl] = useState<string | null>(() => {
@@ -169,12 +183,16 @@ export const TrackElementView = memo(({
   const touchDragRef = useRef(false);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Never for an inserted clip: the engine refuses to reorder one, so it never lifts (no ghost, no
+  // caret) and its drag stays the MOVE pin (helpers/recording-piece.ts canLiftForReorder).
   const canActivateReorder = () =>
-    !!isMainVideoTrack &&
-    !locked &&
-    element.getType() === "video" &&
-    selectedIds.size <= 1 &&
-    (mainTrackElementCount ?? 0) >= 2;
+    canLiftForReorder({
+      onMainTrack: !!isMainVideoTrack,
+      locked,
+      element,
+      selectedCount: selectedIds.size,
+      mainTrackElementCount,
+    });
 
   const activateReorder = () => {
     if (reorderActiveRef.current) return;
@@ -200,10 +218,13 @@ export const TrackElementView = memo(({
     }
   };
 
-  // Extract a single thumbnail frame for video/image elements
+  // Extract a single thumbnail frame for video/image elements. Not for an inserted clip: its block
+  // is drawn as a clip (colour and file name), so its frame would only make it look like the
+  // recording, and the decode would be wasted.
   useEffect(() => {
     const type = element.getType();
     if (type !== 'video' && type !== 'image') return;
+    if (isInsertedElement(element)) return;
     const props = (element as any).getProps?.() ?? {};
     const src = props.src;
     if (!src) return;
@@ -303,7 +324,7 @@ export const TrackElementView = memo(({
   // an async 300/sec HD artifact from S3) and re-dispatches on each swap — an early-return after
   // the first paint would leave every already-painted clip on the low-res tier forever.
   const waveformCanvasRef = useRef<HTMLCanvasElement>(null);
-  const showWaveform = isMainVideoTrack && element.getType() === "video";
+  const showWaveform = recordingPiece;
   // Read the source offset at RENDER time so it participates in the draw-effect deps. A start-edge
   // trim commits by mutating props.time IN PLACE while the committed start/end can be numerically
   // identical to the local drag state (snapping/clamping produces exactly this) — so position deps
@@ -439,7 +460,7 @@ export const TrackElementView = memo(({
   // clip shows ITS content. Falls back to nothing (the single-frame background shows) when the
   // video has no storyboard. 'twick-filmstrip-ready' triggers the first paint if it registers late.
   const filmstripCanvasRef = useRef<HTMLCanvasElement>(null);
-  const showFilmstrip = isMainVideoTrack && element.getType() === "video";
+  const showFilmstrip = recordingPiece;
 
   // ── Silence-cut PREVIEW BANDS (auto-silence Phase 2, item 10) ─────────────
   // While the app's Remove Silences popover is open it registers the candidate
@@ -452,13 +473,13 @@ export const TrackElementView = memo(({
   // Cleared (bridge nulled + event) when the popover closes.
   const [silenceTick, setSilenceTick] = useState(0);
   useEffect(() => {
-    if (!isMainVideoTrack) return;
+    if (!recordingPiece) return;
     const bump = () => setSilenceTick((t) => t + 1);
     window.addEventListener("twick-silence-preview", bump);
     return () => window.removeEventListener("twick-silence-preview", bump);
-  }, [isMainVideoTrack]);
+  }, [recordingPiece]);
   const silenceBands = useMemo(() => {
-    if (!isMainVideoTrack || element.getType() !== "video") return [];
+    if (!recordingPiece) return [];
     const data = (window as any).__twick_silence_preview as
       | { ranges: Array<[number, number]>; excluded?: number[] }
       | null
@@ -482,7 +503,7 @@ export const TrackElementView = memo(({
     });
     return bands;
     // silenceTick re-derives on every bridge dispatch; position keeps bands glued through drags.
-  }, [silenceTick, isMainVideoTrack, element, position.start, position.end]);
+  }, [silenceTick, recordingPiece, element, position.start, position.end]);
   useEffect(() => {
     if (!showFilmstrip) return;
     const canvas = filmstripCanvasRef.current;
@@ -747,9 +768,11 @@ export const TrackElementView = memo(({
   // What the END handle measures its reclaim from: the neighbour's start, or — on the LAST clip,
   // which has no neighbour — its own end, so a cut tail gets the same clamp, snap handling and
   // affordance as an interior seam, even when that budget is 0 (the handle then stops where it is).
-  // Null for every other last clip, which keeps today's path.
-  const endAnchor = nextStart ?? (tailReclaimSeconds !== null ? element.getEnd() : null);
-  const endReclaim = nextStart !== null ? reclaimSeconds : tailReclaimSeconds ?? 0;
+  // Null for every other last clip, which keeps today's path. The tail is the RECORDING's cut tail:
+  // an inserted clip that ends the video takes none (its own file's end clamps it at the commit).
+  const tailSeconds = recordingPiece ? tailReclaimSeconds : null;
+  const endAnchor = nextStart ?? (tailSeconds !== null ? element.getEnd() : null);
+  const endReclaim = nextStart !== null ? reclaimSeconds : tailSeconds ?? 0;
 
   const bindEndHandle = useDrag(({ delta: [dx], event, first, last }) => {
     if (locked) return; // locked track — clips can't be trimmed
@@ -940,7 +963,7 @@ export const TrackElementView = memo(({
     return () => window.removeEventListener("twick-eyecontact", bump);
   }, []);
   const showEyeOff = useMemo(() => {
-    if (!isMainVideoTrack || element.getType() !== "video") return false;
+    if (!recordingPiece) return false;
     const bridge = (window as any).__twick_eyecontact as
       | { ranges: Array<[number, number]>; active: boolean } | null | undefined;
     if (!bridge?.active || !bridge.ranges?.length) return false;
@@ -948,7 +971,7 @@ export const TrackElementView = memo(({
     const to = from + Math.max(0, (position.end - position.start) * wfRate);
     const mid = (from + to) / 2;
     return bridge.ranges.some(([a, b]) => mid >= a && mid < b);
-  }, [ecTick, isMainVideoTrack, element, wfSrcTime, wfRate, position.start, position.end]);
+  }, [ecTick, recordingPiece, element, wfSrcTime, wfRate, position.start, position.end]);
 
   const hasHandles =
     selectedItem?.getId() === element.getId();
@@ -1025,7 +1048,7 @@ export const TrackElementView = memo(({
       isSelected
         ? "twick-track-element-selected"
         : "twick-track-element-default"
-    } ${isDragging ? "twick-track-element-dragging" : ""} ${isReordering ? "twick-track-element-reordering" : ""} ${locked ? "twick-track-element-locked" : ""}`,
+    } ${isDragging ? "twick-track-element-dragging" : ""} ${isReordering ? "twick-track-element-reordering" : ""} ${locked ? "twick-track-element-locked" : ""}${insertedBlock ? ` ${INSERTED_CLIP_CLASS}` : ""}`,
     // Seed the gesture-start position UNCONDITIONALLY. The old `e.target === ref.current` gate
     // almost never passed (pointer-downs land on the inner bind() div / handle children), leaving
     // lastPosRef null and `didChange` vacuously true on every release (audit 2026-08-03, R2).
@@ -1064,14 +1087,18 @@ export const TrackElementView = memo(({
       }
     },
     style: {
-      backgroundColor: getElementColor(element.getType()),
+      // An inserted clip's colour comes from timeline.css (`.twick-inserted-clip` sets the
+      // variable); the fallback is the same colour, for a host stylesheet that predates the rule.
+      backgroundColor: insertedBlock
+        ? `var(--twick-inserted-clip-bg, ${INSERTED_CLIP_FALLBACK_COLOR})`
+        : getElementColor(element.getType()),
       width: `${((shown.end - shown.start) / duration) * 100}%`,
       left: `${(shown.start / duration) * 100}%`,
       touchAction: "none",
       // Locked clips get a not-allowed cursor + slight dim so a drag-that-does-nothing reads as
       // "protected", not "broken" (drag/trim/delete/split are all gated when locked).
       ...(locked ? { cursor: "not-allowed", opacity: 0.6 } : {}),
-      ...(thumbUrl ? {
+      ...(thumbUrl && !insertedBlock ? {
         backgroundImage: `url(${thumbUrl})`,
         backgroundSize: 'cover',
         backgroundPosition: 'center',
@@ -1223,13 +1250,22 @@ export const TrackElementView = memo(({
             <EyeOff size={11} />
           </div>
         ) : null}
-        <div className="twick-track-element-content">
-          {element.getType() === TIMELINE_ELEMENT_TYPE.EFFECT
-            ? (element as any).getProps?.()?.effectKey ?? "Effect"
-            : (element as any).getText
-            ? (element as any).getText()
-            : element.getName() || element.getType()}
-        </div>
+        {insertedBlock ? (
+          // An inserted clip reads as "a clip": a film mark and its file name (the full name on
+          // hover when the block is too narrow for it).
+          <div className="twick-track-element-content" title={insertedClipLabel(element)}>
+            <Film size={11} style={{ flexShrink: 0 }} />
+            <span className="twick-inserted-clip-label">{insertedClipLabel(element)}</span>
+          </div>
+        ) : (
+          <div className="twick-track-element-content">
+            {element.getType() === TIMELINE_ELEMENT_TYPE.EFFECT
+              ? (element as any).getProps?.()?.effectKey ?? "Effect"
+              : (element as any).getText
+              ? (element as any).getText()
+              : element.getName() || element.getType()}
+          </div>
+        )}
         {hasHandles && canReclaim && reclaimBandPct > 0 ? (
           <div
             className="twick-track-element-reclaim-band"
