@@ -6,7 +6,7 @@ import {
   resolveIds,
 } from "@twick/timeline";
 import { isMainVideoTrack } from "../helpers/editor.utils";
-import { recordCaptionRemoval } from "../helpers/caption-records";
+import { deleteTimelineItems } from "../helpers/timeline-delete";
 import {
   resolveSplitTarget,
   resolveDeleteRange,
@@ -145,37 +145,10 @@ const useTimelineControl = () => {
       if (!window.confirm(`Delete ${what}? Everything on it is removed.`)) return;
     }
 
-    let removed = 0;
-    let keptLocked = 0;
-    // ONE undo entry for the whole selection. Each removeTrack/rippleRemoveElement snapshots on its
-    // own, so deleting 5 clips wrote 5 entries — Cmd+Z then walked back through four intermediate
-    // states the creator never saw, and looked like "undo only removes one at a time".
-    editor.batchHistory(() => {
-    for (const el of toDelete) {
-      if (el instanceof Track) {
-        // The MAIN recording track is not deletable. The track header is also the drag handle,
-        // so clicking it to grab a track SELECTS it — and a bare Delete/Backspace then removed
-        // the creator's whole recording with no confirmation. Nothing in the editor offers a way
-        // to put it back, the video-less project autosaves within 3s, and it renders with no
-        // picture. Extends isMainVideoTrack's existing role (canDropElementOnTrack already
-        // enforces "the main track is reorder-only") with "and it can't be deleted".
-        // Guarding at the MUTATION site covers the button, the keyboard, and any future caller.
-        if (isMainVideoTrack(el)) continue;
-        if (isTrackLocked(el)) { keptLocked++; continue; } // locked track — don't delete it
-        editor.removeTrack(el);
-        removed++;
-      } else if (el instanceof TrackElement) {
-        const elTrack = editor.getTrackById(el.getTrackId());
-        if (isTrackLocked(elTrack)) { keptLocked++; continue; } // clip on a locked track — don't delete
-        // A subtitle the creator deletes stays deleted: its id goes on the Subtitles track's
-        // removedSourceIds inside this same batch, so a later restore of nearby footage never
-        // brings it back, and one undo takes back both (helpers/caption-records.ts).
-        recordCaptionRemoval(elTrack, el);
-        editor.rippleRemoveElement(el);
-        removed++;
-      }
-    }
-    });
+    // ONE undo entry for the whole selection; the main track is never deleted, locked tracks and
+    // their clips are kept, and an inserted clip ripples back on every track
+    // (helpers/timeline-delete.ts, where each rule and its reason live).
+    const { removed, keptLocked } = deleteTimelineItems(editor, toDelete);
     // A MIXED selection deletes what it can and keeps the locked ones — refusing the whole batch
     // would defeat the lock's main use (protecting the subtitle track WHILE you cut video). But it
     // must not be silent: say what was kept, and leave those items SELECTED so it is visible.

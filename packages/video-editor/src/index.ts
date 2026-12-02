@@ -147,6 +147,11 @@ export type {
   DeleteRange,
 } from "./helpers/playhead-cut";
 export type { CutPreview } from "./helpers/cut-preview";
+// Insert a clip into the video: the drop rule for the main track (a video only, as an insert) and
+// the delete behind Delete/Backspace (an inserted clip ripples back on every track, one undo
+// entry). Exported FOR TESTING, so the app suite executes the shipped rules against the dist.
+export { canDropElementOnTrack } from "./helpers/editor.utils";
+export { deleteTimelineItems } from "./helpers/timeline-delete";
 // Ruler tick decisions. Exported for the same reason as the strip-window helpers above: so the app
 // suite can EXECUTE the shipped arithmetic. Grep-only marker tests let nine silent reverts through
 // on an earlier change in this package.

@@ -27,8 +27,10 @@ export const isMainVideoTrack = (track?: unknown): boolean =>
  * - CAPTIONS are time-pinned to their own track: a cross-track caption drop is never intended.
  *   Off its caption track a caption silently loses caption semantics (ripple caption guards,
  *   caption styling tools, and the host app's subtitle pipeline all key off the caption track).
- * - The MAIN recording track is reorder-only (magnetic, contiguous by construction) — nothing
- *   may be dropped INTO it.
+ * - The MAIN recording track is reorder-only (magnetic, contiguous by construction): nothing may
+ *   be dropped INTO it, except a VIDEO dropped as an insert (`opts.insert === true`, strictly),
+ *   which the caller places with `rippleInsertAt` (insert a clip into the video). Nothing else
+ *   ever lands on it, the option or not.
  * - Caption-type tracks hold only captions; nothing may be dropped ONTO them.
  * - Typed tracks (video/audio) accept only their own LANE KIND — video and image count as one
  *   visual kind, matching the engine's own element→track map in moveElementToNewTrackAt.
@@ -46,11 +48,12 @@ const laneKind = (elType: string): string =>
 
 export const canDropElementOnTrack = (
   element: TrackElement,
-  targetTrack: Track
+  targetTrack: Track,
+  opts?: { insert?: boolean }
 ): boolean => {
   const elType = element.getType().toLowerCase();
   if (elType === "caption") return false;
-  if (isMainVideoTrack(targetTrack)) return false;
+  if (isMainVideoTrack(targetTrack)) return opts?.insert === true && elType === "video";
   const trackType = targetTrack.getType();
   if (trackType === TRACK_TYPES.CAPTION || trackType === TRACK_TYPES.SCENE) return false;
   if (trackType === TRACK_TYPES.VIDEO && laneKind(elType) !== "visual") return false;

@@ -4,6 +4,7 @@ import {
   TextElement,
   ElementSplitter,
   ElementValidator,
+  isInsertedClip,
 } from "@twick/timeline";
 import type { Track, TrackElement } from "@twick/timeline";
 import { isMainVideoTrack } from "./editor.utils";
@@ -22,6 +23,7 @@ export type PlayheadCutRefusal =
   | "selected-locked"
   | "one-word"
   | "unsplittable-text"
+  | "inserted-clip"
   | "split-failed";
 export type SplitTarget =
   | { kind: "split"; element: TrackElement; selectionWasTarget: boolean }
@@ -89,10 +91,16 @@ type MainClip =
   | { kind: "clip"; element: TrackElement }
   | { kind: "refuse"; reason: PlayheadCutRefusal };
 
-/** The main-track clip under the playhead, with the shared refusal order. */
-function mainClipAt(tracks: Track[], t: number): MainClip {
+/** The main track and its clip under the playhead (either may be missing). */
+function mainTrackAndClipAt(tracks: Track[], t: number): { main?: Track; clip?: TrackElement } {
   const main = tracks.find((tr) => isMainVideoTrack(tr));
   const clip = main?.getElements().find((el) => el.getStart() <= t && t < el.getEnd());
+  return { main, clip };
+}
+
+/** The main-track clip under the playhead, with the shared refusal order. */
+function mainClipAt(tracks: Track[], t: number): MainClip {
+  const { main, clip } = mainTrackAndClipAt(tracks, t);
   if (!main || !clip) return { kind: "refuse", reason: "no-clip" };
   if (isTrackLocked(main)) return { kind: "refuse", reason: "main-locked" };
   if (!canSplitElement(clip, t)) return { kind: "refuse", reason: "near-edge" };
@@ -122,6 +130,12 @@ function liveSelection(
  * click leaves the playhead exactly on the selected clip's start, and canSplitElement refuses there
  * (near-edge) instead of the press falling back to cut the main video. Only a playhead OFF the
  * selected clip (or nothing selected) cuts the main clip under it.
+ *
+ * An inserted clip (insert a clip into the video: `isInsertedClip`) is one block and is never the
+ * target: selected under the playhead, or the main clip under it, the press refuses with
+ * `inserted-clip` and never falls back to another clip. That reason comes before a lock or an edge,
+ * since unlocking the track or moving the playhead would not make it splittable. Layers over it
+ * still split when they are the selected clip.
  */
 export function resolveSplitTarget(
   selectedItem: Track | TrackElement | null,
@@ -130,6 +144,7 @@ export function resolveSplitTarget(
 ): SplitTarget {
   const selected = liveSelection(selectedItem, tracks);
   if (selected && selected.element.getStart() <= t && t <= selected.element.getEnd()) {
+    if (isInsertedClip(selected.element)) return { kind: "refuse", reason: "inserted-clip" };
     if (isTrackLocked(selected.track)) return { kind: "refuse", reason: "selected-locked" };
     if (!canSplitElement(selected.element, t)) return { kind: "refuse", reason: "near-edge" };
     // Selected targets only: the main-clip target is a video, and the engine's caption cascade
@@ -137,6 +152,9 @@ export function resolveSplitTarget(
     const textRefusal = textSplitRefusal(selected.element, t);
     if (textRefusal) return { kind: "refuse", reason: textRefusal };
     return { kind: "split", element: selected.element, selectionWasTarget: true };
+  }
+  if (isInsertedClip(mainTrackAndClipAt(tracks, t).clip)) {
+    return { kind: "refuse", reason: "inserted-clip" };
   }
   const main = mainClipAt(tracks, t);
   // A clip is selected but the playhead is off it, and the video track is locked: say both, since
@@ -166,6 +184,7 @@ const MESSAGES: Record<PlayheadCutAction, Record<PlayheadCutRefusal, string>> = 
     "selected-locked": "Unlock this clip's track to split it",
     "one-word": "A single word can't be split",
     "unsplittable-text": "This text can't be split",
+    "inserted-clip": "An inserted clip can't be split. Trim its ends instead.",
     "split-failed": "Couldn't split here. Try moving the playhead a little.",
   },
   "delete-before": {
@@ -178,6 +197,8 @@ const MESSAGES: Record<PlayheadCutAction, Record<PlayheadCutRefusal, string>> = 
     // Unreachable: delete before/after cuts the main video clip, never a subtitle or text.
     "one-word": "A single word can't be split",
     "unsplittable-text": "This text can't be split",
+    // Unreachable: delete before/after over an inserted clip trims it, which is allowed.
+    "inserted-clip": "An inserted clip can't be split. Trim its ends instead.",
     "split-failed": "Couldn't cut here. Try moving the playhead a little.",
   },
   "delete-after": {
@@ -190,6 +211,8 @@ const MESSAGES: Record<PlayheadCutAction, Record<PlayheadCutRefusal, string>> = 
     // Unreachable: delete before/after cuts the main video clip, never a subtitle or text.
     "one-word": "A single word can't be split",
     "unsplittable-text": "This text can't be split",
+    // Unreachable: delete before/after over an inserted clip trims it, which is allowed.
+    "inserted-clip": "An inserted clip can't be split. Trim its ends instead.",
     "split-failed": "Couldn't cut here. Try moving the playhead a little.",
   },
 };

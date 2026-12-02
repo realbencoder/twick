@@ -1,0 +1,308 @@
+/**
+ * Deleting from the timeline (deleteItem's mutation, extracted as deleteTimelineItems so it runs
+ * here against a real engine). Insert a clip into the video, Task B2: an inserted block is cut out
+ * of EVERY track with rippleDeleteRanges([[start, end]]) (rippleRemoveElement only closes the main
+ * track and the captions, so layers and music would stay late), and the whole delete is ONE undo
+ * entry that restores the post-insert state exactly.
+ *
+ * Run (the fork has no vitest of its own; the app checkout's binary is used):
+ *   nice /Users/benjaminmoore/Downloads/createsocial/node_modules/.bin/vitest run \
+ *     --root ~/Downloads/twick-insert-clip/packages/video-editor/src/helpers timeline-delete
+ */
+import { describe, it, expect } from "vitest";
+import {
+  AudioElement,
+  CaptionElement,
+  INSERTED_CLIP_KEY,
+  TextElement,
+  TimelineEditor,
+  Track,
+  TrackElement,
+  VideoElement,
+} from "@twick/timeline";
+import { deleteTimelineItems } from "./timeline-delete";
+
+const REC_SRC = "https://example.com/recording.mp4";
+const CLIP_SRC = "https://cdn.example.com/media/org-1/clip.mp4";
+const CANVAS = { width: 1080, height: 1920 };
+
+class TestEditor extends TimelineEditor {
+  seed(tracks: Track[]): void {
+    this.setTimelineData({ tracks, updatePlayerData: false });
+  }
+}
+
+/** An editor whose history behaves like undo-redo-context (deep-cloned past/present). */
+function makeEditor(contextId: string) {
+  const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
+  const history = { past: [] as unknown[], present: null as unknown, snapshots: 0 };
+  const ctx = {
+    contextId,
+    setTotalDuration: () => {},
+    setPresent: (data: unknown) => {
+      history.snapshots++;
+      if (history.present) history.past.push(history.present);
+      history.present = clone(data);
+    },
+    handleUndo: () => {
+      const prev = history.past.pop();
+      if (!prev) return null;
+      history.present = prev;
+      return clone(prev);
+    },
+    handleRedo: () => null,
+    handleResetHistory: () => {},
+    updateChangeLog: () => {},
+  };
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return { editor: new TestEditor(ctx as any), history };
+}
+
+function video(src: string, s: number, e: number, time: number): VideoElement {
+  const el = new VideoElement(src, CANVAS);
+  el.setStart(s);
+  el.setEnd(e);
+  el.setStartAt(time);
+  return el;
+}
+
+function insertClip(): VideoElement {
+  const el = video(CLIP_SRC, 0, 3, 2);
+  el.setProps({ ...el.getProps(), [INSERTED_CLIP_KEY]: true, fit: "fit", volume: 0.8 });
+  el.setMediaDuration(10);
+  return el;
+}
+
+function track(name: string, type: string, els: TrackElement[]): Track {
+  const t = new Track(name, type);
+  const friend = t.createFriend();
+  for (const el of els) friend.addElement(el, true);
+  return t;
+}
+
+const r = (n: number) => Math.round(n * 1000) / 1000;
+
+const elementsOf = (editor: TimelineEditor, name: string): TrackElement[] => [
+  ...editor.getTimelineData()!.tracks.find((t) => t.getName() === name)!.getElements(),
+];
+
+const media = (editor: TimelineEditor, name: string) =>
+  elementsOf(editor, name).map((el) => [r(el.getStart()), r(el.getEnd()), r((el.getProps()?.time ?? 0) as number)]);
+
+const spans = (editor: TimelineEditor, name: string) =>
+  elementsOf(editor, name).map((el) => [r(el.getStart()), r(el.getEnd())]);
+
+const captionsOf = (editor: TimelineEditor) =>
+  elementsOf(editor, "Subtitles").map((c) => ({
+    text: (c as CaptionElement).getText(),
+    s: r(c.getStart()),
+    e: r(c.getEnd()),
+    words: ((c.getProps()?.wordsMs ?? []) as number[]).map(r),
+  }));
+
+const snapshot = (editor: TimelineEditor) =>
+  JSON.parse(JSON.stringify(editor.getTimelineData()!.tracks.map((t) => t.serialize())));
+
+/**
+ * Task B1's scenario after its insert: main [A 0-5][I 5-8 time 2][A' 8-13 time 5]; overlay video
+ * 3-5 time 1 and 8-10 time 3; text copies 4.5-5 and 8-8.5; captions "one two" 4-5 and "three four"
+ * 8.2-9; music 0-5 and 8-13 time 5.
+ */
+function seedAfterInsert(contextId: string, opts: { mainLocked?: boolean; insertedValue?: unknown } = {}) {
+  const made = makeEditor(contextId);
+  const cap = new CaptionElement("one two three four", 4, 6);
+  cap.setProps({ ...(cap.getProps() ?? {}), wordsMs: [4000, 4500, 5200, 5600] });
+  const text = new TextElement("Follow me for tips");
+  text.setStart(4.5);
+  text.setEnd(5.5);
+  const music = new AudioElement("https://example.com/music.mp3");
+  music.setStart(0);
+  music.setEnd(10);
+  music.setStartAt(0);
+  made.editor.seed([
+    track("Overlay", "video", [video("https://example.com/broll.mp4", 3, 7, 1)]),
+    track("Text", "element", [text]),
+    track("Video", "video", [video(REC_SRC, 0, 10, 0)]),
+    track("Subtitles", "caption", [cap]),
+    track("Music", "audio", [music]),
+  ]);
+  expect(made.editor.rippleInsertAt(5, insertClip())).toEqual({ inserted: true, at: 5 });
+  // rippleInsertAt refuses an unflagged clip, so a look-alike is made by changing the flag after.
+  if (opts.insertedValue !== undefined) {
+    const ins = elementsOf(made.editor, "Video")[1];
+    ins.setProps({ ...ins.getProps(), [INSERTED_CLIP_KEY]: opts.insertedValue });
+  }
+  if (opts.mainLocked) {
+    const main = made.editor.getTimelineData()!.tracks.find((t) => t.getName() === "Video")!;
+    main.setProps({ ...main.getProps(), locked: true });
+  }
+  return made;
+}
+
+const insertOf = (editor: TimelineEditor) => elementsOf(editor, "Video")[1];
+
+describe("deleteTimelineItems: an inserted block ripples back on every track", () => {
+  it("cuts [start, end] out of every track, as ONE undo entry", () => {
+    const { editor, history } = seedAfterInsert("del-insert");
+    const snapshotsBefore = history.snapshots;
+
+    expect(deleteTimelineItems(editor, [insertOf(editor)])).toEqual({ removed: 1, keptLocked: 0 });
+
+    expect(history.snapshots).toBe(snapshotsBefore + 1);
+    expect(media(editor, "Video")).toEqual([
+      [0, 5, 0],
+      [5, 10, 5],
+    ]);
+    expect(media(editor, "Overlay")).toEqual([
+      [3, 5, 1],
+      [5, 7, 3],
+    ]);
+    expect(media(editor, "Music")).toEqual([
+      [0, 5, 0],
+      [5, 10, 5],
+    ]);
+    expect(spans(editor, "Text")).toEqual([
+      [4.5, 5],
+      [5, 5.5],
+    ]);
+    expect(captionsOf(editor)).toEqual([
+      { text: "one two", s: 4, e: 5, words: [4000, 4500] },
+      { text: "three four", s: 5.2, e: 6, words: [5200, 5600] },
+    ]);
+  });
+
+  it("one undo restores the post-insert state exactly", () => {
+    const { editor } = seedAfterInsert("del-insert-undo");
+    const afterInsert = snapshot(editor);
+
+    deleteTimelineItems(editor, [insertOf(editor)]);
+    editor.undo();
+
+    expect(snapshot(editor)).toEqual(afterInsert);
+  });
+
+  it("a selection of the insert and a layer is still ONE undo entry, and undo restores it exactly", () => {
+    const { editor, history } = seedAfterInsert("del-mixed");
+    const afterInsert = snapshot(editor);
+    const snapshotsBefore = history.snapshots;
+    const secondTextCopy = elementsOf(editor, "Text")[1];
+
+    expect(deleteTimelineItems(editor, [secondTextCopy, insertOf(editor)])).toEqual({
+      removed: 2,
+      keptLocked: 0,
+    });
+
+    expect(history.snapshots).toBe(snapshotsBefore + 1);
+    expect(spans(editor, "Text")).toEqual([[4.5, 5]]);
+    expect(media(editor, "Overlay")).toEqual([
+      [3, 5, 1],
+      [5, 7, 3],
+    ]);
+    editor.undo();
+    expect(snapshot(editor)).toEqual(afterInsert);
+  });
+
+  it("a recording piece BEFORE the insert and the insert: the insert is cut first, where it is shown", () => {
+    const { editor, history } = seedAfterInsert("del-piece-and-insert");
+    const afterInsert = snapshot(editor);
+    const snapshotsBefore = history.snapshots;
+    const [a, ins] = elementsOf(editor, "Video");
+
+    expect(deleteTimelineItems(editor, [a, ins])).toEqual({ removed: 2, keptLocked: 0 });
+
+    expect(history.snapshots).toBe(snapshotsBefore + 1);
+    // The insert's [5, 8] leaves every track first (the layers' gap is where it is shown), then A
+    // goes by rippleRemoveElement on the cut timeline: main and captions close up, layers stay.
+    expect(media(editor, "Video")).toEqual([[0, 5, 5]]);
+    expect(media(editor, "Overlay")).toEqual([
+      [3, 5, 1],
+      [5, 7, 3],
+    ]);
+    expect(captionsOf(editor)).toEqual([{ text: "three four", s: 0.2, e: 1, words: [200, 600] }]);
+    editor.undo();
+    expect(snapshot(editor)).toEqual(afterInsert);
+  });
+
+  it("the insert and the recording piece AFTER it: that piece is found again on the cut timeline", () => {
+    const { editor, history } = seedAfterInsert("del-insert-and-next");
+    const snapshotsBefore = history.snapshots;
+    const [, ins, next] = elementsOf(editor, "Video");
+
+    expect(deleteTimelineItems(editor, [ins, next])).toEqual({ removed: 2, keptLocked: 0 });
+
+    expect(history.snapshots).toBe(snapshotsBefore + 1);
+    expect(media(editor, "Video")).toEqual([[0, 5, 0]]);
+    // The second caption sat over the next piece (5.2-6 once the insert left), so it went with it.
+    expect(captionsOf(editor)).toEqual([{ text: "one two", s: 4, e: 5, words: [4000, 4500] }]);
+  });
+
+  it("a flagged clip that is NOT on the main track is not an insert block: nothing else moves", () => {
+    const { editor } = seedAfterInsert("del-flagged-overlay");
+    const overlayPiece = elementsOf(editor, "Overlay")[0];
+    overlayPiece.setProps({ ...overlayPiece.getProps(), [INSERTED_CLIP_KEY]: true });
+
+    expect(deleteTimelineItems(editor, [overlayPiece])).toEqual({ removed: 1, keptLocked: 0 });
+
+    expect(media(editor, "Overlay")).toEqual([[8, 10, 3]]);
+    expect(media(editor, "Video")).toEqual([
+      [0, 5, 0],
+      [5, 8, 2],
+      [8, 13, 5],
+    ]);
+  });
+
+  it("a recording piece still goes by rippleRemoveElement: layers stay where they are", () => {
+    const { editor } = seedAfterInsert("del-recording");
+    const a = elementsOf(editor, "Video")[0];
+
+    expect(deleteTimelineItems(editor, [a])).toEqual({ removed: 1, keptLocked: 0 });
+
+    expect(media(editor, "Video")).toEqual([
+      [0, 3, 2],
+      [3, 8, 5],
+    ]);
+    expect(media(editor, "Overlay")).toEqual([
+      [3, 5, 1],
+      [8, 10, 3],
+    ]);
+  });
+
+  it("a piece whose props.inserted is the string 'true' is not an insert: rippleRemoveElement", () => {
+    const { editor } = seedAfterInsert("del-stringy", { insertedValue: "true" });
+
+    deleteTimelineItems(editor, [insertOf(editor)]);
+
+    expect(media(editor, "Video")).toEqual([
+      [0, 5, 0],
+      [5, 10, 5],
+    ]);
+    expect(media(editor, "Overlay")).toEqual([
+      [3, 5, 1],
+      [8, 10, 3],
+    ]);
+  });
+
+  it("a locked main track keeps the insert and commits nothing", () => {
+    const { editor, history } = seedAfterInsert("del-locked", { mainLocked: true });
+    const before = snapshot(editor);
+    const snapshotsBefore = history.snapshots;
+
+    expect(deleteTimelineItems(editor, [insertOf(editor)])).toEqual({ removed: 0, keptLocked: 1 });
+
+    expect(snapshot(editor)).toEqual(before);
+    expect(history.snapshots).toBe(snapshotsBefore);
+  });
+
+  it("the main track itself is never deleted, and other tracks still are", () => {
+    const { editor } = seedAfterInsert("del-tracks");
+    const tracks = editor.getTimelineData()!.tracks;
+    const main = tracks.find((t) => t.getName() === "Video")!;
+    const text = tracks.find((t) => t.getName() === "Text")!;
+
+    expect(deleteTimelineItems(editor, [main, text])).toEqual({ removed: 1, keptLocked: 0 });
+
+    const names = editor.getTimelineData()!.tracks.map((t) => t.getName());
+    expect(names).toContain("Video");
+    expect(names).not.toContain("Text");
+  });
+});

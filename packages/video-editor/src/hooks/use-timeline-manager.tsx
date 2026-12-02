@@ -11,6 +11,7 @@ import {
   TRACK_TYPES,
   ValidationError,
   VALIDATION_ERROR_CODE,
+  isInsertedClip,
 } from "@twick/timeline";
 import { useMemo } from "react";
 import { DRAG_TYPE } from "../helpers/constants";
@@ -407,6 +408,9 @@ export const useTimelineManager = (): TimelineManagerReturn => {
     if (typeof hook !== "function") return;
     if (!(element instanceof VideoElement)) return;
     if (!isMainVideoTrack(editor.getTrackById(element.getTrackId()))) return;
+    // An inserted clip reads its OWN file: its source seconds are not the recording's, and nothing
+    // in it is transcribed, so there are no subtitles to bring back for what it reads back.
+    if (isInsertedClip(element)) return;
     const after: [number, number] = [inPointOf(element), outPointOf(element)];
     const restored: Array<[number, number]> = [];
     // The in-point moved back (left-edge give-back): its head came back.
@@ -433,6 +437,8 @@ export const useTimelineManager = (): TimelineManagerReturn => {
       | null
       | undefined;
     if (!bridge?.active || element.getTrackId() !== bridge.mainTrackId) return;
+    // An inserted clip reads its OWN file, and the exclusions are RECORDING source windows.
+    if (isInsertedClip(element)) return;
     const after: [number, number] = [inPointOf(element), outPointOf(element)];
     const toggle = eyeContactToReassert(before, after, bridge.ranges);
     if (toggle) window.dispatchEvent(new CustomEvent("twick-eyecontact-clip", { detail: toggle }));

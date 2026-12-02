@@ -26,7 +26,15 @@
  * projection, and only then hands back a patch — the clone-and-verify discipline `rippleDeleteRanges`
  * and `reorderMainTrackElement` get from deep-cloning their tracks, which the `updateElements` batch
  * (which mutates live state) does not provide on its own.
+ *
+ * AN INSERTED CLIP (insert a clip into the video: `isInsertedClip`) reads its OWN file, so none of
+ * the seam arithmetic above applies between it and the recording. It may grow back up to that file:
+ * on the right `fileDuration - outPoint(clip)`, on the left `inPoint(clip)`. Its budget never comes
+ * from a neighbour's source, and a recording piece's never comes from an insert's, even when their
+ * srcs match (the flag decides, never a src comparison). Shortening it needs nothing here: the
+ * magnetic close ripples every track, as for any main-track trim.
  */
+import { isInsertedClip, type TrackElement } from "@twick/timeline";
 
 /**
  * Structural shapes — duck-typed on purpose so this stays pure and testable without the engine.
@@ -175,6 +183,9 @@ export const outPointOf = (el: SeamElementLike): number =>
  * so for any C ending later in the source, `g <= inPoint(C) - out`. `next` satisfies that condition
  * on a normal track, so it needs no special case; a reorder that put an EARLIER source segment after
  * `clip` yields a negative term and the budget floors at 0, exactly as intended.
+ *
+ * An inserted `clip` gets the rest of its own file, `fileDuration - (time + span x rate)` (0 when
+ * the length is unknown); a recording `clip` whose `next` is an insert gets 0.
  */
 export function seamSourceBudget(
   clip: SeamElementLike,
@@ -201,7 +212,15 @@ interface SeamCoords {
   outPoint: number;
   rate: number;
   srcDur: number;
+  /** An inserted clip (isInsertedClip): its budget is its own file, nothing else. */
+  inserted: boolean;
 }
+
+/** isInsertedClip on a duck-typed element: one without getType/getProps is not an insert. */
+const insertedOf = (el: SeamElementLike): boolean =>
+  typeof el.getType === "function" &&
+  typeof el.getProps === "function" &&
+  isInsertedClip(el as unknown as TrackElement);
 
 const coordsOf = (el: SeamElementLike): SeamCoords => ({
   id: el.getId(),
@@ -212,6 +231,7 @@ const coordsOf = (el: SeamElementLike): SeamCoords => ({
   outPoint: outPointOf(el),
   rate: rateOf(el),
   srcDur: resolveSourceDuration(el),
+  inserted: insertedOf(el),
 });
 
 /**
@@ -228,6 +248,11 @@ function budgetFromCoords(
   // The LAST clip already extends correctly today (nextStart === null, capped by source duration in
   // use-timeline-manager). Returning 0 here keeps it on that proven path — never swallow it.
   if (!next) return 0;
+
+  // An inserted clip takes back the rest of its own file (nothing when that length is unknown),
+  // whatever its neighbour reads; a recording piece takes nothing across an insert.
+  if (clip.inserted) return ownFileAfter(clip);
+  if (next.inserted) return 0;
 
   // No shared source means nothing was ever removed BETWEEN these two clips (a stitch reaction's
   // inserted clip against the camera, a dropped-in B-roll). Comparing their source coordinates would
@@ -252,15 +277,25 @@ function budgetFromCoords(
  * fix to it reaches all three.
  */
 function roomAfter(clip: SeamCoords, siblings: readonly SeamCoords[]): number {
+  // An insert's file is its own: no other clip's window limits it, and it limits no recording piece.
+  if (clip.inserted) return Infinity;
   const out = clip.outPoint;
   let room = Infinity;
   for (const c of siblings) {
     if (c.id === clip.id) continue;
+    if (c.inserted) continue;
     if (c.src !== clip.src) continue;
     if (c.outPoint <= out + SRC_EPS) continue; // shows only source we already passed
     if (c.inPoint - out < room) room = c.inPoint - out;
   }
   return room;
+}
+
+/** SOURCE seconds an inserted clip may still read at its right edge: the rest of its file, else 0. */
+function ownFileAfter(clip: SeamCoords): number {
+  if (!(clip.srcDur > 0)) return 0;
+  const left = clip.srcDur - clip.outPoint;
+  return left > SRC_EPS ? left : 0;
 }
 
 const sortedByStart = (els: readonly SeamElementLike[]): SeamElementLike[] =>
@@ -334,6 +369,10 @@ function headBudgetFromCoords(
   prev: SeamCoords | undefined,
   siblings: readonly SeamCoords[]
 ): number {
+  // An inserted clip takes back its own file down to its start; a recording piece takes nothing
+  // across an insert, and never measures against one.
+  if (clip.inserted) return clip.inPoint > SRC_EPS ? clip.inPoint : 0;
+  if (prev?.inserted) return 0;
   if (!clip.src || (prev && clip.src !== prev.src)) return 0;
 
   const inPt = clip.inPoint;
@@ -341,6 +380,7 @@ function headBudgetFromCoords(
 
   for (const c of siblings) {
     if (c.id === clip.id) continue;
+    if (c.inserted) continue;
     if (c.src !== clip.src) continue;
     if (c.inPoint >= inPt - SRC_EPS) continue; // shows only source after ours
     const room = inPt - c.outPoint;
