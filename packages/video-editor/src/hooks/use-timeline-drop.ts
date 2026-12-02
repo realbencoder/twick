@@ -45,6 +45,23 @@ export interface DropPreview {
 const DEFAULT_DROP_DURATION = 5;
 
 /**
+ * What an add hands back to the drop that started it. `"failed"`: the add already announced its
+ * failure (`twick-media-add-failed`, e.g. an insert whose clip did not load), so the drop must not
+ * settle the same add again. Anything else: the drop settles it (settleDroppedAdd).
+ */
+export type DropAddResult = void | "failed";
+
+/**
+ * Settles a drop's add EXACTLY once on the host's counter: a proxied add (its `twick-media-add-
+ * started` fired) gets `twick-media-add-done` after it lands, unless the add already announced
+ * `twick-media-add-failed`. A second terminal event decremented the counter twice and could dismiss
+ * another add's loading toast. An add that THROWS is settled by the caller's catch (one `failed`).
+ */
+export function settleDroppedAdd(needsProxy: boolean | undefined, result: DropAddResult): void {
+  if (needsProxy && result !== "failed") window.dispatchEvent(new CustomEvent("twick-media-add-done"));
+}
+
+/**
  * Hook for handling file drops on the timeline.
  * Computes drop position from coordinates and provides handlers for drag/drop.
  */
@@ -77,7 +94,7 @@ export function useTimelineDrop({
     type: DroppableAssetType;
     url: string;
     range?: PickedMediaRange;
-  }) => Promise<void>;
+  }) => Promise<DropAddResult>;
   enabled?: boolean;
 }) {
   const [preview, setPreview] = useState<DropPreview | null>(null);
@@ -211,10 +228,10 @@ export function useTimelineDrop({
         const resolvedUrl = await resolveDroppedMediaUrl(data);
         if (!resolvedUrl) return;
         try {
-          await onDrop({ track, timeSec: pos.timeSec, type: data.type, url: resolvedUrl, range });
+          const result = await onDrop({ track, timeSec: pos.timeSec, type: data.type, url: resolvedUrl, range });
           // Add actually completed — settle the loading toast (only meaningful when a proxy
-          // fired 'started'; the app's listener no-ops otherwise).
-          if (data.needsProxy) window.dispatchEvent(new CustomEvent("twick-media-add-done"));
+          // fired 'started'), exactly once: never after an add that announced its own failure.
+          settleDroppedAdd(data.needsProxy, result);
         } catch (err) {
           // The add stage failed: surface it, never swallow (rule #26 / review #120: the old
           // empty catch let a failed add read as success).
@@ -339,7 +356,7 @@ export function parsePanelDrop(
  */
 export async function addDroppedUpload(
   file: { type: DroppableAssetType; url: string; name: string },
-  add: (range: PickedMediaRange | undefined) => Promise<void>,
+  add: (range: PickedMediaRange | undefined) => Promise<DropAddResult>,
   offer?: MediaAddMode | InsertOffer
 ): Promise<void> {
   let range: PickedMediaRange | undefined;
@@ -352,8 +369,10 @@ export async function addDroppedUpload(
     range = rangeOfPick(pick);
   }
   try {
-    await add(range);
-    if (!picks) window.dispatchEvent(new CustomEvent("twick-media-add-done"));
+    const result = await add(range);
+    // With a picker the upload already settled before it opened; without one, settle it now,
+    // once (never after an add that announced its own failure).
+    if (!picks && result !== "failed") window.dispatchEvent(new CustomEvent("twick-media-add-done"));
   } catch (err) {
     console.error("[twick] adding the dropped file failed", err);
     window.dispatchEvent(new CustomEvent("twick-media-add-failed"));
@@ -409,19 +428,21 @@ export async function dropMediaOnTimeline(
   },
   videoResolution: Size,
   setSelectedItem: (el: TrackElement) => void
-): Promise<void> {
+): Promise<DropAddResult> {
   const { track, timeSec, type, url, range } = params;
   // Insert a clip into the video: an insert pick (offered only for a video dropped on the video
   // track, timelineDropPickItem) goes INTO the main track at the drop time through the one shared
   // insert (helpers/insert-clip.ts: one undo entry; the engine's own landing rules apply). It
-  // announces its own refusal or failure and never rejects; it never lands on a layer row.
+  // announces its own refusal or failure and never rejects; it never lands on a layer row. A
+  // failure it announced comes back as "failed", so the drop does not settle the add again.
   if (type === "video" && isInsertPick(range)) {
     const outcome = await addInsertedClip(editor, { url }, range, videoResolution, timeSec);
     if (outcome.inserted) {
       setSelectedItem(outcome.element);
       editor.refresh();
+      return;
     }
-    return;
+    return outcome.failed ? "failed" : undefined;
   }
   const element = createElementFromDrop(type, url, videoResolution, range);
   placeKeepingLength(element, timeSec);

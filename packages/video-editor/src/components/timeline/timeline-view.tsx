@@ -22,6 +22,7 @@ import type { Size } from "@twick/timeline";
 import type { ChapterMarker } from "@twick/timeline";
 import type { TrackElementDragPayload } from "../track/track-element";
 import type { PickedMediaRange } from "../../helpers/media-range";
+import type { DropAddResult } from "../../hooks/use-timeline-drop";
 
 /** Width of sticky left area (add track button + track headers) in pixels */
 // LABEL_WIDTH and SEPARATOR_HEIGHT imported from ../../helpers/time-scale (single source of truth)
@@ -141,7 +142,7 @@ function TimelineView({
     url: string;
     /** The part of a video the creator picked, in source seconds; absent = the whole clip. */
     range?: PickedMediaRange;
-  }) => Promise<void>;
+  }) => Promise<DropAddResult>;
   /** Video resolution for creating elements from dropped files */
   videoResolution?: Size;
   /** Whether to enable drop-on-timeline */

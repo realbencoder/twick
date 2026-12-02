@@ -241,7 +241,9 @@ export {
   useTimelineDrop,
   dropMediaOnTimeline,
   createElementFromDrop,
+  settleDroppedAdd,
 } from "./hooks/use-timeline-drop";
+export type { DropAddResult } from "./hooks/use-timeline-drop";
 export { useCanvasDrop } from "./hooks/use-canvas-drop";
 export type { CanvasDropPayload } from "./hooks/use-canvas-drop";
 // SeekTrack (the ruler) is exported FOR TESTING, not for host use — mount it via VideoEditor.

@@ -224,21 +224,28 @@ export function buildInsertedClipElement(
   pick: PickedMediaRange,
   parentSize: Size
 ): VideoElement | null {
+  return buildInsert(item, pick, parentSize).element;
+}
+
+/** The builder's answer: the element, or null and whether the refusal was a FAILURE (announced). */
+type BuildResult = { element: VideoElement } | { element: null; failed: boolean };
+
+function buildInsert(item: InsertClipSource, pick: PickedMediaRange, parentSize: Size): BuildResult {
   if (!isInsertPick(pick)) {
     failInsert("an insert needs mode insert and a fit (fit, fill or blur)", pick);
-    return null;
+    return { element: null, failed: true };
   }
   if (!isInsertClipEnabled()) {
     refuseInsert("disabled", item.url);
-    return null;
+    return { element: null, failed: false };
   }
   if (!isStoredMediaUrl(item.url)) {
     refuseInsert("not-stored", item.url);
-    return null;
+    return { element: null, failed: false };
   }
   if (!isInsertableFormat(item.url, item.contentType)) {
     refuseInsert("format", item.url);
-    return null;
+    return { element: null, failed: false };
   }
   const element = new VideoElement(item.url, parentSize);
   applyMediaRange(element, pick);
@@ -249,7 +256,7 @@ export function buildInsertedClipElement(
     volume: clampInsertVolume(pick.volume),
   });
   element.setFrame(fullCanvasFrame(parentSize));
-  return element;
+  return { element };
 }
 
 /** The main track's refusal, read live: no "Video" track, or a locked one. */
@@ -260,7 +267,15 @@ const mainTrackRefusal = (editor: TimelineEditor): InsertClipRefusal | null => {
   return null;
 };
 
-export type InsertClipOutcome = { inserted: true; at: number; element: VideoElement } | { inserted: false };
+/**
+ * What an insert did. Not inserted: `failed` is true when it announced a FAILURE
+ * (`twick-media-add-failed`, which settles the host's add counter), false for a refusal
+ * (`twick-insert-clip-refused`, guidance that settles nothing), so a drop that started the add
+ * (`twick-media-add-started`) settles it exactly once.
+ */
+export type InsertClipOutcome =
+  | { inserted: true; at: number; element: VideoElement }
+  | { inserted: false; failed: boolean };
 
 /**
  * Inserts a built clip (buildInsertedClipElement) into the main track at `time` (the playhead, or
@@ -282,11 +297,12 @@ export async function insertClipElement(
   element: TrackElement,
   time: number
 ): Promise<InsertClipOutcome> {
-  const refused = { inserted: false } as const;
+  const refused = { inserted: false, failed: false } as const;
+  const failed = { inserted: false, failed: true } as const;
   const clip = element as VideoElement;
   if (!isInsertedClip(element) || typeof clip.updateVideoMeta !== "function") {
     failInsert("only a clip flagged as an insert can be inserted", element?.getId?.());
-    return refused;
+    return failed;
   }
   if (!isInsertClipEnabled()) {
     refuseInsert("disabled", clip.getSrc());
@@ -307,7 +323,7 @@ export async function insertClipElement(
     await clip.updateVideoMeta(false);
   } catch (err) {
     failInsert(`the clip to insert did not load (${logSafeUrl(clip.getSrc())})`, err);
-    return refused;
+    return failed;
   }
   const fileSeconds = clip.getMediaDuration();
   if (typeof fileSeconds === "number" && Number.isFinite(fileSeconds) && fileSeconds > 0) {
@@ -330,14 +346,17 @@ export async function insertClipElement(
     result = editor.rippleInsertAt(time, clip);
   } catch (err) {
     failInsert("the editor failed to insert the clip", err);
-    return refused;
+    return failed;
   }
   if (result.inserted) return { inserted: true, at: result.at, element: clip };
   // Read again: the track may have been locked or rebuilt while the probe ran.
   const after = mainTrackRefusal(editor);
-  if (after) refuseInsert(after, clip.getSrc());
-  else failInsert("the editor refused the insert", { time });
-  return refused;
+  if (after) {
+    refuseInsert(after, clip.getSrc());
+    return refused;
+  }
+  failInsert("the editor refused the insert", { time });
+  return failed;
 }
 
 /**
@@ -352,7 +371,7 @@ export async function addInsertedClip(
   parentSize: Size,
   time: number
 ): Promise<InsertClipOutcome> {
-  const element = buildInsertedClipElement(item, pick, parentSize);
-  if (!element) return { inserted: false };
-  return insertClipElement(editor, element, time);
+  const built = buildInsert(item, pick, parentSize);
+  if (!built.element) return { inserted: false, failed: built.failed };
+  return insertClipElement(editor, built.element, time);
 }

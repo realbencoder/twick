@@ -7,7 +7,9 @@ import {
   addDroppedUpload,
   parsePanelDrop,
   resolveDroppedMediaUrl,
+  settleDroppedAdd,
   uploadDroppedFile,
+  type DropAddResult,
 } from "./use-timeline-drop";
 
 export interface CanvasDropPayload {
@@ -37,7 +39,7 @@ export function useCanvasDrop({
 }: {
   containerRef: React.RefObject<HTMLElement | null>;
   videoSize: { width: number; height: number };
-  onDrop: (payload: CanvasDropPayload) => Promise<void>;
+  onDrop: (payload: CanvasDropPayload) => Promise<DropAddResult>;
   enabled?: boolean;
 }) {
   const handleDragOver = useCallback(
@@ -88,8 +90,9 @@ export function useCanvasDrop({
         const resolvedUrl = await resolveDroppedMediaUrl(data);
         if (!resolvedUrl) return;
         try {
-          await onDrop({ type: data.type, url: resolvedUrl, canvasX, canvasY, range });
-          if (data.needsProxy) window.dispatchEvent(new CustomEvent("twick-media-add-done"));
+          const result = await onDrop({ type: data.type, url: resolvedUrl, canvasX, canvasY, range });
+          // Settled exactly once: never after an add that announced its own failure.
+          settleDroppedAdd(data.needsProxy, result);
         } catch (err) {
           // The add failed: surface it (rule #26), proxied or not.
           console.error("[twick] adding the dropped media failed", err);

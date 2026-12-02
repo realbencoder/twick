@@ -428,7 +428,7 @@ describe("addInsertedClip: probe, fileDuration, rippleInsertAt at the playhead",
     const { editor, history } = seeded("b3-insert-locked", { mainLocked: true });
     const before = snapshot(editor);
     const outcome = await addInsertedClip(editor, { url: CLIP }, insertPick(), CANVAS, 4);
-    expect(outcome.inserted).toBe(false);
+    expect(outcome).toEqual({ inserted: false, failed: false });
     expect(refusals()).toEqual(["main-locked"]);
     expect(snapshot(editor)).toEqual(before);
     expect(history.snapshots).toBe(0);
@@ -450,7 +450,7 @@ describe("addInsertedClip: probe, fileDuration, rippleInsertAt at the playhead",
       return realProbe.call(this, updateFrame);
     });
     const outcome = await addInsertedClip(editor, { url: CLIP }, insertPick(), CANVAS, 4);
-    expect(outcome.inserted).toBe(false);
+    expect(outcome).toEqual({ inserted: false, failed: false });
     expect(refusals()).toEqual(["main-locked"]);
     expect(failures()).toBe(0);
     expect(err).not.toHaveBeenCalled();
@@ -462,7 +462,7 @@ describe("addInsertedClip: probe, fileDuration, rippleInsertAt at the playhead",
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const { editor, history } = seeded("b3-insert-nomain", { noMain: true });
     const outcome = await addInsertedClip(editor, { url: CLIP }, insertPick(), CANVAS, 4);
-    expect(outcome.inserted).toBe(false);
+    expect(outcome).toEqual({ inserted: false, failed: false });
     expect(refusals()).toEqual(["no-main-track"]);
     expect(history.snapshots).toBe(0);
   });
@@ -474,7 +474,7 @@ describe("addInsertedClip: probe, fileDuration, rippleInsertAt at the playhead",
     const { editor, history } = seeded("b3-insert-probe-fail");
     const before = snapshot(editor);
     const outcome = await addInsertedClip(editor, { url: CLIP }, insertPick(), CANVAS, 4);
-    expect(outcome.inserted).toBe(false);
+    expect(outcome).toEqual({ inserted: false, failed: true });
     expect(failures()).toBe(1);
     expect(err).toHaveBeenCalled();
     expect(snapshot(editor)).toEqual(before);
@@ -487,7 +487,7 @@ describe("addInsertedClip: probe, fileDuration, rippleInsertAt at the playhead",
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const { editor, history } = seeded("b3-insert-short");
     const outcome = await addInsertedClip(editor, { url: CLIP }, insertPick({ inSec: 2, outSec: 5 }), CANVAS, 4);
-    expect(outcome.inserted).toBe(false);
+    expect(outcome).toEqual({ inserted: false, failed: false });
     expect(refusals()).toEqual(["too-short"]);
     expect(history.snapshots).toBe(0);
   });
@@ -499,7 +499,7 @@ describe("addInsertedClip: probe, fileDuration, rippleInsertAt at the playhead",
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const { editor, history } = seeded("b3-insert-off");
     const outcome = await insertClipElement(editor, el, 4);
-    expect(outcome.inserted).toBe(false);
+    expect(outcome).toEqual({ inserted: false, failed: false });
     expect(refusals()).toEqual(["disabled"]);
     expect(history.snapshots).toBe(0);
   });
@@ -509,7 +509,7 @@ describe("addInsertedClip: probe, fileDuration, rippleInsertAt at the playhead",
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     const { editor, history } = seeded("b3-insert-unflagged");
     const outcome = await insertClipElement(editor, video(CLIP, 0, 3, 2), 4);
-    expect(outcome.inserted).toBe(false);
+    expect(outcome).toEqual({ inserted: false, failed: true });
     expect(failures()).toBe(1);
     expect(err).toHaveBeenCalled();
     expect(history.snapshots).toBe(0);
@@ -529,7 +529,7 @@ describe("addInsertedClip: probe, fileDuration, rippleInsertAt at the playhead",
       const flagged = video(src, 0, 3, 2);
       flagged.setProps({ ...flagged.getProps(), [INSERTED_CLIP_KEY]: true, fit: "fit", volume: 1 });
       const outcome = await insertClipElement(editor, flagged, 4);
-      expect(outcome.inserted).toBe(false);
+      expect(outcome).toEqual({ inserted: false, failed: false });
     }
     expect(refusals()).toEqual(["not-stored", "not-stored", "not-stored"]);
     expect(snapshot(editor)).toEqual(before);
@@ -556,7 +556,7 @@ describe("addInsertedClip: probe, fileDuration, rippleInsertAt at the playhead",
       throw new Error("engine broke");
     });
     const outcome = await addInsertedClip(editor, { url: CLIP }, insertPick(), CANVAS, 4);
-    expect(outcome.inserted).toBe(false);
+    expect(outcome).toEqual({ inserted: false, failed: true });
     expect(failures()).toBe(1);
     expect(err).toHaveBeenCalled();
     expect(history.snapshots).toBe(0);
@@ -787,5 +787,33 @@ describe("R23: a file that cannot be inserted says why (insertBlocked), never wi
       { url: "https://cdn.example.com/media/o/clip.avi", name: "clip.avi", insertBlocked: "format" },
     ]);
     expect(adds).toStrictEqual([{ inSec: 1, outSec: 4, mode: "layer" }]);
+  });
+});
+
+describe("M6: the outcome says whether the insert announced a FAILURE (settled the add) or a refusal", () => {
+  it("a pick that is not an insert (built nothing, announced add-failed): failed true", async () => {
+    enableInsert();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { editor } = seeded("m6-not-insert");
+    const outcome = await addInsertedClip(editor, { url: CLIP }, { inSec: 1, outSec: 3 }, CANVAS, 4);
+    expect(outcome).toEqual({ inserted: false, failed: true });
+    expect(failures()).toBe(1);
+  });
+
+  it("a builder refusal (format, not stored, switch off): failed false, and no add-failed", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { editor } = seeded("m6-refusals");
+    expect(await addInsertedClip(editor, { url: CLIP }, insertPick(), CANVAS, 4)).toEqual({ inserted: false, failed: false });
+    enableInsert();
+    expect(await addInsertedClip(editor, { url: "https://cdn/x/clip.mkv" }, insertPick(), CANVAS, 4)).toEqual({
+      inserted: false,
+      failed: false,
+    });
+    expect(await addInsertedClip(editor, { url: "blob:https://app/abc" }, insertPick(), CANVAS, 4)).toEqual({
+      inserted: false,
+      failed: false,
+    });
+    expect(failures()).toBe(0);
+    expect(refusals()).toEqual(["disabled", "format", "not-stored"]);
   });
 });

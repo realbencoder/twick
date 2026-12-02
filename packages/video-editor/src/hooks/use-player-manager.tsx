@@ -12,7 +12,7 @@ import {
 } from "@twick/timeline";
 import { useLivePlayerContext } from "@twick/live-player";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createElementFromDrop } from "./use-timeline-drop";
+import { createElementFromDrop, type DropAddResult } from "./use-timeline-drop";
 import { isInsertPick, placeKeepingLength } from "../helpers/media-range";
 import { addInsertedClip } from "../helpers/insert-clip";
 import { playheadTimeSec } from "../helpers/playhead-time";
@@ -173,7 +173,7 @@ export const usePlayerManager = ({
   };
 
   const handleDropOnCanvas = useCallback(
-    async (payload: CanvasDropPayload) => {
+    async (payload: CanvasDropPayload): Promise<DropAddResult> => {
       const { type, url, canvasX, canvasY, range, contentType } = payload;
       // Insert a clip into the video: an insert pick goes INTO the main track at the playhead (the
       // one shared insert, helpers/insert-clip.ts), never onto a layer. It announces its own
@@ -189,8 +189,11 @@ export const usePlayerManager = ({
           editor.refresh();
           setSeekTime(outcome.at);
           updateCanvasRef.current(outcome.at, true);
+          return;
         }
-        return;
+        // A failure it announced (twick-media-add-failed) settles a proxied drop's add already:
+        // "failed" stops the drop from settling it a second time.
+        return outcome.failed ? "failed" : undefined;
       }
       // A picked range starts at its in-point and keeps its length at the playhead.
       const element = createElementFromDrop(type, url, videoResolution, range);

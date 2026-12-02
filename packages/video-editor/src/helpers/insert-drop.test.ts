@@ -34,7 +34,7 @@ import {
   timelineDropKindType,
   timelineDropPickItem,
 } from "./insert-drop";
-import { dropMediaOnTimeline } from "../hooks/use-timeline-drop";
+import { addDroppedUpload, dropMediaOnTimeline, resolveDroppedMediaUrl, settleDroppedAdd } from "../hooks/use-timeline-drop";
 
 const CANVAS = { width: 1080, height: 1920 };
 const REC = "https://cdn.example.com/media/org-1/recording.mp4";
@@ -340,5 +340,94 @@ describe("dropMediaOnTimeline: an insert pick goes into the video at the drop ti
     expect(spans("Video")).toEqual([[0, 10]]);
     expect(selected[0]).toBeInstanceOf(ImageElement);
     expect(editor.getTimelineData()!.tracks).toHaveLength(4);
+  });
+});
+
+describe("one terminal event per add (review M6): a failed insert is never settled twice", () => {
+  /** The host's counter (twick-editor.tsx): started +1; done or failed -1, each a terminal. */
+  function hostCounter() {
+    const seen: string[] = [];
+    let inFlight = 0;
+    let lowest = 0;
+    for (const type of ["twick-media-add-started", "twick-media-add-done", "twick-media-add-failed", INSERT_CLIP_REFUSED_EVENT]) {
+      win.addEventListener(type, () => {
+        seen.push(type.replace("twick-media-add-", "").replace("twick-insert-clip-", ""));
+        if (type === "twick-media-add-started") inFlight++;
+        if (type === "twick-media-add-done" || type === "twick-media-add-failed") inFlight--;
+        lowest = Math.min(lowest, inFlight);
+      });
+    }
+    return { seen, inFlight: () => inFlight, lowest: () => lowest };
+  }
+
+  /** A Public drag's add as the drop hooks run it: proxy (started), add, then settle. */
+  async function publicDrop(editor: TimelineEditor, track: Track, range: PickedMediaRange) {
+    win.__twick_proxy_media = async () => CLIP;
+    const url = await resolveDroppedMediaUrl({ type: "video", url: "https://videos.pexels.com/v/7.mp4", needsProxy: true });
+    expect(url).toBe(CLIP);
+    const result = await dropMediaOnTimeline(editor, { track, timeSec: 5, type: "video", url: url!, range }, CANVAS, () => {});
+    settleDroppedAdd(true, result);
+    return result;
+  }
+
+  const insertRange: PickedMediaRange = { inSec: 1, outSec: 4, mode: "insert", fit: "fit", volume: 1 };
+
+  it("an insert whose clip fails to load: started, failed, and NO done (the counter settles once)", async () => {
+    enableInsert();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(VideoElement.prototype.updateVideoMeta).mockImplementationOnce(async () => {
+      throw new Error("the file did not load");
+    });
+    const counter = hostCounter();
+    const { editor, trackOf } = seededEditor();
+
+    expect(await publicDrop(editor, trackOf("Video"), insertRange)).toBe("failed");
+
+    expect(counter.seen).toEqual(["started", "failed"]);
+    expect(counter.inFlight()).toBe(0);
+    expect(counter.lowest()).toBe(0);
+  });
+
+  it("an insert that lands: started, done", async () => {
+    enableInsert();
+    const counter = hostCounter();
+    const { editor, trackOf } = seededEditor();
+
+    expect(await publicDrop(editor, trackOf("Video"), insertRange)).toBeUndefined();
+
+    expect(counter.seen).toEqual(["started", "done"]);
+    expect(counter.inFlight()).toBe(0);
+  });
+
+  it("a refused insert (guidance, not a failure): started, refused, done", async () => {
+    enableInsert();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const counter = hostCounter();
+    const { editor, trackOf } = seededEditor({ mainLocked: true });
+
+    expect(await publicDrop(editor, trackOf("Video"), insertRange)).toBeUndefined();
+
+    expect(counter.seen).toEqual(["started", "refused", "done"]);
+    expect(counter.inFlight()).toBe(0);
+  });
+
+  it("settleDroppedAdd: done only for a proxied add that did not announce a failure", () => {
+    const counter = hostCounter();
+    settleDroppedAdd(false, undefined);
+    settleDroppedAdd(true, "failed");
+    settleDroppedAdd(undefined, undefined);
+    expect(counter.seen).toEqual([]);
+    settleDroppedAdd(true, undefined);
+    expect(counter.seen).toEqual(["done"]);
+  });
+
+  it("addDroppedUpload with no picker: an add that announced its failure is not settled again", async () => {
+    const counter = hostCounter();
+    await addDroppedUpload({ type: "video", url: CLIP, name: "clip.mp4" }, async () => {
+      window.dispatchEvent(new CustomEvent("twick-media-add-failed"));
+      return "failed";
+    });
+    await addDroppedUpload({ type: "image", url: "https://cdn.example.com/a.png", name: "a.png" }, async () => undefined);
+    expect(counter.seen).toEqual(["failed", "done"]);
   });
 });
