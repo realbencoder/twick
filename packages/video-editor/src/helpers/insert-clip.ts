@@ -200,15 +200,6 @@ export function insertOfferFor(item: InsertClipSource, mode: MediaAddMode = "lay
   return { mode };
 }
 
-/**
- * The `mode` hint alone (PickMediaRangeItem.mode): insertOfferFor's hint, else undefined (the
- * window shows today's add only). Offered only with the switch on, for a stored url of an MP4, MOV
- * or WebM.
- */
-export function insertHintFor(item: InsertClipSource, mode: MediaAddMode = "layer"): MediaAddMode | undefined {
-  return insertOfferFor(item, mode).mode;
-}
-
 /** An insert's volume: clamped into [0, 1]; missing or not a finite number is 1 (full). */
 export function clampInsertVolume(volume: unknown): number {
   return typeof volume === "number" && Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1;

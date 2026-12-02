@@ -165,6 +165,7 @@ export const TrackElementView = memo(({
   // a clip instead (helpers/recording-piece.ts).
   const insertedBlock = isInsertedElement(element);
   const recordingPiece = isRecordingPiece(element, isMainVideoTrack);
+  const insertedLabel = insertedBlock ? insertedClipLabel(element) : null;
   const lastPosRef = useRef<{ start: number; end: number } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [thumbUrl, setThumbUrl] = useState<string | null>(() => {
@@ -1253,9 +1254,9 @@ export const TrackElementView = memo(({
         {insertedBlock ? (
           // An inserted clip reads as "a clip": a film mark and its file name (the full name on
           // hover when the block is too narrow for it).
-          <div className="twick-track-element-content" title={insertedClipLabel(element)}>
+          <div className="twick-track-element-content" title={insertedLabel ?? undefined}>
             <Film size={11} style={{ flexShrink: 0 }} />
-            <span className="twick-inserted-clip-label">{insertedClipLabel(element)}</span>
+            <span className="twick-inserted-clip-label">{insertedLabel}</span>
           </div>
         ) : (
           <div className="twick-track-element-content">

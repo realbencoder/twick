@@ -199,7 +199,6 @@ export {
   buildInsertedClipElement,
   insertClipElement,
   addInsertedClip,
-  insertHintFor,
   insertOfferFor,
   contentTypeOf,
   isInsertableFormat,

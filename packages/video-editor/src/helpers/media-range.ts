@@ -60,7 +60,7 @@ const isInsertBlockedReason = (v: unknown): v is InsertBlockedReason => v === "f
  * What the picker is shown. `name` only when it is the file's real name (drag payloads have none).
  * `mode` is a hint: which action the window opens on. Its PRESENCE is what offers insert: it is
  * sent only while the insert switch is on (isInsertClipEnabled), and a caller passes it only for a
- * file that can be inserted (insertHintFor in helpers/insert-clip.ts). No `mode` key: the window
+ * file that can be inserted (insertOfferFor in helpers/insert-clip.ts). No `mode` key: the window
  * shows today's add only.
  *
  * `insertBlocked` (R23) replaces the hint when the path offers insert but this file cannot be

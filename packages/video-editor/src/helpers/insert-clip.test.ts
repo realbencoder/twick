@@ -39,7 +39,6 @@ import {
   contentTypeOf,
   insertClipElement,
   insertClipMessage,
-  insertHintFor,
   insertOfferFor,
   isInsertableFormat,
   isStoredMediaUrl,
@@ -181,21 +180,21 @@ describe("which files can be inserted", () => {
 
 describe("the hint (insert is offered)", () => {
   it("never with the switch off", () => {
-    expect(insertHintFor({ url: CLIP })).toBeUndefined();
-    expect(insertHintFor({ url: CLIP }, "insert")).toBeUndefined();
+    expect(insertOfferFor({ url: CLIP }).mode).toBeUndefined();
+    expect(insertOfferFor({ url: CLIP }, "insert").mode).toBeUndefined();
     win[INSERT_CLIP_ENABLED_FLAG] = "true";
-    expect(insertHintFor({ url: CLIP })).toBeUndefined();
+    expect(insertOfferFor({ url: CLIP }).mode).toBeUndefined();
   });
 
   it("switch on: an MP4/MOV/WebM stored file gets the hint; anything else gets none", () => {
     enableInsert();
-    expect(insertHintFor({ url: CLIP })).toBe("layer");
-    expect(insertHintFor({ url: CLIP }, "insert")).toBe("insert");
-    expect(insertHintFor({ url: "https://cdn/x/noext", contentType: "video/mp4" })).toBe("layer");
-    expect(insertHintFor({ url: "https://cdn/x/clip.mkv" })).toBeUndefined();
-    expect(insertHintFor({ url: CLIP, contentType: "video/x-matroska" })).toBeUndefined();
-    expect(insertHintFor({ url: "blob:https://app/abc", contentType: "video/mp4" })).toBeUndefined();
-    expect(insertHintFor({ url: `${CLIP}?X-Amz-Signature=abc` })).toBeUndefined();
+    expect(insertOfferFor({ url: CLIP }).mode).toBe("layer");
+    expect(insertOfferFor({ url: CLIP }, "insert").mode).toBe("insert");
+    expect(insertOfferFor({ url: "https://cdn/x/noext", contentType: "video/mp4" }).mode).toBe("layer");
+    expect(insertOfferFor({ url: "https://cdn/x/clip.mkv" }).mode).toBeUndefined();
+    expect(insertOfferFor({ url: CLIP, contentType: "video/x-matroska" }).mode).toBeUndefined();
+    expect(insertOfferFor({ url: "blob:https://app/abc", contentType: "video/mp4" }).mode).toBeUndefined();
+    expect(insertOfferFor({ url: `${CLIP}?X-Amz-Signature=abc` }).mode).toBeUndefined();
   });
 });
 
@@ -629,7 +628,7 @@ describe("switch off: a layer add builds exactly today's element", () => {
 
   it("a picked part and a whole clip, deep-equal to before", async () => {
     win[PICK_MEDIA_RANGE_BRIDGE] = vi.fn(async () => ({ inSec: 2, outSec: 7 }));
-    const pick = await pickMediaRange({ url: CLIP, mode: insertHintFor({ url: CLIP }) });
+    const pick = await pickMediaRange({ url: CLIP, ...insertOfferFor({ url: CLIP }) });
     const range = rangeOfPick(pick);
     expect(json(createElementFromDrop("video", CLIP, CANVAS, range))).toStrictEqual(json(todayDrop(CLIP, { inSec: 2, outSec: 7 })));
     expect(json(createElementFromDrop("video", CLIP, CANVAS, range))).toStrictEqual(json(todayPanel(CLIP, { inSec: 2, outSec: 7 })));
@@ -640,7 +639,7 @@ describe("switch off: a layer add builds exactly today's element", () => {
   it("switch on, a Play on top pick (mode layer) is still today's element", async () => {
     enableInsert();
     win[PICK_MEDIA_RANGE_BRIDGE] = vi.fn(async () => ({ inSec: 2, outSec: 7, mode: "layer" }));
-    const pick = await pickMediaRange({ url: CLIP, mode: insertHintFor({ url: CLIP }) });
+    const pick = await pickMediaRange({ url: CLIP, ...insertOfferFor({ url: CLIP }) });
     expect(json(createElementFromDrop("video", CLIP, CANVAS, rangeOfPick(pick)))).toStrictEqual(
       json(todayDrop(CLIP, { inSec: 2, outSec: 7 }))
     );
@@ -674,7 +673,7 @@ describe("switch off: a layer add builds exactly today's element", () => {
     enableInsert();
     for (const mode of [null, "", "Layer", "replace"]) {
       win[PICK_MEDIA_RANGE_BRIDGE] = vi.fn(async () => ({ inSec: 2, outSec: 7, mode, fit: "fill", volume: 0.5 }));
-      const pick = await pickMediaRange({ url: CLIP, mode: insertHintFor({ url: CLIP }) });
+      const pick = await pickMediaRange({ url: CLIP, ...insertOfferFor({ url: CLIP }) });
       expect(isInsertPick(pick)).toBe(false);
       expect(json(createElementFromDrop("video", CLIP, CANVAS, rangeOfPick(pick)))).toStrictEqual(
         json(todayDrop(CLIP, { inSec: 2, outSec: 7 }))
@@ -688,7 +687,7 @@ describe("switch off: a layer add builds exactly today's element", () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     win[PICK_MEDIA_RANGE_BRIDGE] = vi.fn(async () => ({ inSec: 2, outSec: 7, mode: "insert", fit: "fill" }));
     // A file that cannot be inserted gets no hint.
-    const pick = await pickMediaRange({ url: CLIP, mode: insertHintFor({ url: "https://cdn/x/clip.mkv" }) });
+    const pick = await pickMediaRange({ url: CLIP, ...insertOfferFor({ url: "https://cdn/x/clip.mkv" }) });
     expect(pick).toEqual({ kind: "cancel" });
     expect(failures()).toBe(1);
     expect(err).toHaveBeenCalledTimes(1);
@@ -728,13 +727,6 @@ describe("R23: a file that cannot be inserted says why (insertBlocked), never wi
     expect(insertOfferFor({ url: `${CLIP}?X-Amz-Signature=abc` }, "insert")).toStrictEqual({ insertBlocked: "source" });
     // Both wrong: the source is named (the builder checks it first, so the two agree).
     expect(insertOfferFor({ url: "blob:https://app/clip.mkv" })).toStrictEqual({ insertBlocked: "source" });
-  });
-
-  it("insertHintFor is unchanged: the offer's hint", () => {
-    enableInsert();
-    expect(insertHintFor({ url: "https://cdn/x/clip.mkv" })).toBeUndefined();
-    expect(insertHintFor({ url: "blob:https://app/abc" })).toBeUndefined();
-    expect(insertHintFor({ url: CLIP }, "insert")).toBe("insert");
   });
 
   it("pickMediaRange: switch on, the reason goes over instead of the hint", async () => {
