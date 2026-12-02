@@ -1,4 +1,4 @@
-import { isInsertedClip, type TrackElement } from "@twick/timeline";
+import { AudioElement, VideoElement, isInsertedClip, type TrackElement } from "@twick/timeline";
 
 /**
  * Insert a clip into the video: what an element on the main "Video" track IS, for the timeline's
@@ -81,4 +81,24 @@ export function canLiftForReorder(args: {
     args.selectedCount <= 1 &&
     (args.mainTrackElementCount ?? 0) >= 2
   );
+}
+
+/**
+ * What the properties inspector shows for the selected element's sound and timing:
+ * - `playback`: the fork's Playback section (rate 0.25-2x, volume 0-200%) for a video or a sound,
+ *   as before, but NEVER for an inserted clip. An insert is trim, volume and delete only, and its
+ *   volume is attenuate-only (0-100%): the host's panel owns it. A 150% here would play at 100% in
+ *   the preview and 150% in the export.
+ * - `hostVideoExtra`: the host's slot (`window.__twick_panel_extra`, kind "video") for an inserted
+ *   clip only, where the host shows its Fit / Fill / Blur and volume controls. Recording pieces and
+ *   ordinary video layers never get it.
+ */
+export function inspectorPanelsFor(element: TrackElement | null | undefined): {
+  playback: boolean;
+  hostVideoExtra: boolean;
+} {
+  if (!element) return { playback: false, hostVideoExtra: false };
+  const inserted = isInsertedElement(element);
+  const media = element instanceof VideoElement || element instanceof AudioElement;
+  return { playback: media && !inserted, hostVideoExtra: inserted };
 }

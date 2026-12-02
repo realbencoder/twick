@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { useInsertLandingAt } from "@twick/video-editor";
 import type { MediaItem, MediaRangePick } from "@twick/video-editor";
 import { addPublicVideo } from "../helpers/public-video-add";
 
@@ -26,6 +27,8 @@ export function usePublicVideoAdd({
 }) {
   const [proxyingId, setProxyingId] = useState<string | null>(null);
   const proxyingRef = useRef(false);
+  // Where an insert at the playhead would land (stable getter, read only beside the insert hint).
+  const insertLandingAt = useInsertLandingAt();
 
   const handlePublicSelection = async (item: MediaItem, forceAdd?: boolean) => {
     if (proxyingRef.current) return;
@@ -49,6 +52,7 @@ export function usePublicVideoAdd({
         },
         add: (proxied, pick) => handleSelection(proxied, forceAdd, pick),
         onProxyStart: () => setProxyingId(item.id),
+        insertLandingAt,
       });
     } finally {
       setProxyingId(null);

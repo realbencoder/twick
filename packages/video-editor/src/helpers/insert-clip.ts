@@ -3,15 +3,18 @@ import {
   MIN_SPLIT_PIECE_SECONDS,
   VideoElement,
   isInsertedClip,
+  resolveInsertLandingTime,
   type Frame,
   type Size,
   type TimelineEditor,
   type TrackElement,
 } from "@twick/timeline";
 import { isMainVideoTrack } from "./editor.utils";
+import { playheadTimeSec } from "./playhead-time";
 import {
   applyMediaRange,
   isInsertClipEnabled,
+  isInsertAt,
   isInsertPick,
   type InsertBlockedReason,
   type MediaAddMode,
@@ -188,16 +191,34 @@ export interface InsertClipSource {
  * - `{ insertBlocked: "format" }` when the file is not MP4, MOV or WebM (isInsertableFormat);
  * - `{ mode }` otherwise: the hint, so the window never offers an insert the build would refuse.
  *   `layer` opens the window on "Play on top"; `insert` (a drag onto the video track) on the insert.
+ *   With it, and only with it, `insertAt`: where the clip would land (`landingAt()`, read only
+ *   then; dropped when it is not a finite time at or after 0).
  * Spread it into the request: `pickMediaRange({ url, ...insertOfferFor(item) })`. A path that does
  * not offer insert at all (a drop on an overlay row) sends neither.
  */
-export type InsertOffer = { mode?: MediaAddMode; insertBlocked?: InsertBlockedReason };
+export type InsertOffer = { mode?: MediaAddMode; insertBlocked?: InsertBlockedReason; insertAt?: number };
 
-export function insertOfferFor(item: InsertClipSource, mode: MediaAddMode = "layer"): InsertOffer {
+export function insertOfferFor(
+  item: InsertClipSource,
+  mode: MediaAddMode = "layer",
+  landingAt?: () => number | undefined
+): InsertOffer {
   if (!isInsertClipEnabled()) return {};
   if (!isStoredMediaUrl(item.url)) return { insertBlocked: "source" };
   if (!isInsertableFormat(item.url, item.contentType)) return { insertBlocked: "format" };
-  return { mode };
+  const at = landingAt?.();
+  return isInsertAt(at) ? { mode, insertAt: at } : { mode };
+}
+
+/**
+ * Where an insert at the playhead would land (the add paths: My assets, Public, the canvas): the
+ * engine's resolveInsertLandingTime on the main track at playheadTimeSec(getCurrentTime), the same
+ * playhead the insert reads. Undefined with no main "Video" track.
+ */
+export function insertLandingAtPlayhead(editor: TimelineEditor, getCurrentTime: () => number): number | undefined {
+  const main = (editor.getTimelineData()?.tracks ?? []).find((t) => isMainVideoTrack(t));
+  if (!main) return undefined;
+  return resolveInsertLandingTime(main.getElements(), playheadTimeSec(getCurrentTime));
 }
 
 /** An insert's volume: clamped into [0, 1]; missing or not a finite number is 1 (full). */

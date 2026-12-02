@@ -1,13 +1,18 @@
 import { Component, useEffect, useReducer, type ComponentType, type ReactNode } from "react";
 
-export type HostPanelExtraKind = "caption" | "text";
+export type HostPanelExtraKind = "caption" | "text" | "video";
+
+/** What the host component is handed: the slot's kind, and for `video` the selected element's id. */
+export type HostPanelExtraProps = { kind: HostPanelExtraKind; elementId?: string };
 
 /**
  * Host-app render slot for the properties inspector (rendered at the bottom of the caption
- * panel and the text panel). The host registers a COMPONENT on `window.__twick_panel_extra`
- * and (optionally, for late registration) dispatches a 'twick-panel-extra-ready' event:
+ * panel and the text panel, and, as kind `video`, for a selected INSERTED clip only: the host's
+ * Fit / Fill / Blur and volume controls). The host registers a COMPONENT on
+ * `window.__twick_panel_extra` and (optionally, for late registration) dispatches a
+ * 'twick-panel-extra-ready' event:
  *
- *   window.__twick_panel_extra = MyPanelSection;           // ({ kind }) => JSX
+ *   window.__twick_panel_extra = MyPanelSection;           // ({ kind, elementId }) => JSX
  *   window.dispatchEvent(new Event('twick-panel-extra-ready'));
  *
  * Safe-by-construction:
@@ -17,12 +22,12 @@ export type HostPanelExtraKind = "caption" | "text";
  * - Absent/invalid global → renders nothing (hosts without the bridge are unaffected).
  * - A crashing host component is contained by an error boundary — the inspector stays alive.
  */
-function resolveHostPanelExtra(): ComponentType<{ kind: HostPanelExtraKind }> | null {
+function resolveHostPanelExtra(): ComponentType<HostPanelExtraProps> | null {
   if (typeof window === "undefined") return null;
   try {
     const comp = (window as unknown as { __twick_panel_extra?: unknown }).__twick_panel_extra;
     return typeof comp === "function"
-      ? (comp as ComponentType<{ kind: HostPanelExtraKind }>)
+      ? (comp as ComponentType<HostPanelExtraProps>)
       : null;
   } catch {
     return null;
@@ -43,7 +48,7 @@ class HostPanelExtraBoundary extends Component<{ children: ReactNode }, { failed
   }
 }
 
-export function HostPanelExtra({ kind }: { kind: HostPanelExtraKind }) {
+export function HostPanelExtra({ kind, elementId }: HostPanelExtraProps) {
   const [, bump] = useReducer((x: number) => x + 1, 0);
   useEffect(() => {
     window.addEventListener("twick-panel-extra-ready", bump);
@@ -53,7 +58,7 @@ export function HostPanelExtra({ kind }: { kind: HostPanelExtraKind }) {
   if (!Extra) return null;
   return (
     <HostPanelExtraBoundary>
-      <Extra kind={kind} />
+      {elementId === undefined ? <Extra kind={kind} /> : <Extra kind={kind} elementId={elementId} />}
     </HostPanelExtraBoundary>
   );
 }

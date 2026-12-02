@@ -168,24 +168,26 @@ describe("timelineDropPickItem: what the picker is asked on a timeline drop (R23
   const main = () => makeTrack("Video", "video", [video(REC, 0, 10)]);
 
   it("switch off: today's request, byte for byte", () => {
-    expect(timelineDropPickItem(main(), { url: CLIP })).toStrictEqual({ url: CLIP });
-    expect(timelineDropPickItem(main(), { url: "https://cdn/x/clip.mkv" })).toStrictEqual({
+    expect(timelineDropPickItem(main(), { url: CLIP }, 4)).toStrictEqual({ url: CLIP });
+    expect(timelineDropPickItem(main(), { url: "https://cdn/x/clip.mkv" }, 4)).toStrictEqual({
       url: "https://cdn/x/clip.mkv",
     });
   });
 
-  it("switch on, the video track, an insertable file: the insert hint", () => {
+  it("switch on, the video track, an insertable file: the insert hint and where it lands", () => {
     enableInsert();
-    expect(timelineDropPickItem(main(), { url: CLIP })).toStrictEqual({ url: CLIP, mode: "insert" });
+    expect(timelineDropPickItem(main(), { url: CLIP }, 4.25)).toStrictEqual({ url: CLIP, mode: "insert", insertAt: 4.25 });
+    // The landing, not the raw drop time: past the end of the video it lands at the end.
+    expect(timelineDropPickItem(main(), { url: CLIP }, 40)).toStrictEqual({ url: CLIP, mode: "insert", insertAt: 10 });
   });
 
   it("switch on, the video track, a file that cannot be inserted: the reason, never the hint", () => {
     enableInsert();
-    expect(timelineDropPickItem(main(), { url: "https://cdn/x/clip.mkv" })).toStrictEqual({
+    expect(timelineDropPickItem(main(), { url: "https://cdn/x/clip.mkv" }, 4)).toStrictEqual({
       url: "https://cdn/x/clip.mkv",
       insertBlocked: "format",
     });
-    expect(timelineDropPickItem(main(), { url: "blob:https://app/abc" })).toStrictEqual({
+    expect(timelineDropPickItem(main(), { url: "blob:https://app/abc" }, 4)).toStrictEqual({
       url: "blob:https://app/abc",
       insertBlocked: "source",
     });
@@ -193,9 +195,9 @@ describe("timelineDropPickItem: what the picker is asked on a timeline drop (R23
 
   it("switch on, any other row (or a locked video track): today's request, no hint and no reason", () => {
     enableInsert();
-    expect(timelineDropPickItem(makeTrack("Overlay", "video"), { url: CLIP })).toStrictEqual({ url: CLIP });
-    expect(timelineDropPickItem(null, { url: CLIP })).toStrictEqual({ url: CLIP });
-    expect(timelineDropPickItem(makeTrack("Video", "video", [], { locked: true }), { url: CLIP })).toStrictEqual({
+    expect(timelineDropPickItem(makeTrack("Overlay", "video"), { url: CLIP }, 4)).toStrictEqual({ url: CLIP });
+    expect(timelineDropPickItem(null, { url: CLIP }, 4)).toStrictEqual({ url: CLIP });
+    expect(timelineDropPickItem(makeTrack("Video", "video", [], { locked: true }), { url: CLIP }, 4)).toStrictEqual({
       url: CLIP,
     });
   });
@@ -204,9 +206,12 @@ describe("timelineDropPickItem: what the picker is asked on a timeline drop (R23
     enableInsert();
     const bridge = vi.fn(async () => null);
     win[PICK_MEDIA_RANGE_BRIDGE] = bridge;
-    await pickMediaRange(timelineDropPickItem(main(), { url: CLIP }));
-    await pickMediaRange(timelineDropPickItem(main(), { url: "https://cdn/x/clip.mkv" }));
-    expect(bridge.mock.calls).toEqual([[{ url: CLIP, mode: "insert" }], [{ url: "https://cdn/x/clip.mkv", insertBlocked: "format" }]]);
+    await pickMediaRange(timelineDropPickItem(main(), { url: CLIP }, 6));
+    await pickMediaRange(timelineDropPickItem(main(), { url: "https://cdn/x/clip.mkv" }, 6));
+    expect(bridge.mock.calls).toEqual([
+      [{ url: CLIP, mode: "insert", insertAt: 6 }],
+      [{ url: "https://cdn/x/clip.mkv", insertBlocked: "format" }],
+    ]);
   });
 });
 

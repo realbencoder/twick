@@ -18,6 +18,7 @@ import { EyeContactProps } from "../properties/eye-contact-props";
 import { TextPropsPanel } from "../properties/text-props";
 import { AnnotationStylePanel } from "../properties/annotation-style-panel";
 import { HostPanelExtra } from "./host-panel-extra";
+import { inspectorPanelsFor } from "@twick/video-editor";
 import { useCallback } from "react";
 
 const DEFAULT_CANVAS_BACKGROUND = "#000000";
@@ -187,6 +188,11 @@ export function PropertiesPanelContainer({
                 const isVideo = selectedElement instanceof VideoElement;
                 const isAudio = selectedElement instanceof AudioElement;
 
+                // Insert a clip into the video: an inserted clip gets the host's panel (Fit / Fill /
+                // Blur, attenuate-only volume) instead of the fork's Playback (rate, 0-200%
+                // volume); every other element exactly as before (inspectorPanelsFor).
+                const panels = inspectorPanelsFor(selectedElement);
+
                 const isAnnotation =
                   selectedElement instanceof ArrowElement ||
                   selectedElement instanceof LineElement ||
@@ -224,12 +230,17 @@ export function PropertiesPanelContainer({
                       />
                     )}
 
-                    {/* Playback + Volume – video and audio */}
-                    {(isVideo || isAudio) && (
+                    {/* Playback + Volume – video and audio, never an inserted clip */}
+                    {panels.playback && (
                       <PlaybackPropsPanel
                         selectedElement={selectedElement}
                         updateElement={updateElement}
                       />
+                    )}
+
+                    {/* Host-app slot for an inserted clip only (its Fit / Fill / Blur and volume) */}
+                    {panels.hostVideoExtra && (
+                      <HostPanelExtra kind="video" elementId={selectedElement.getId()} />
                     )}
 
                     {/* Per-clip eye contact – VIDEO ONLY, never isVideo || isAudio. Audio

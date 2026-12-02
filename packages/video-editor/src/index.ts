@@ -189,6 +189,7 @@ export type { PickMediaRangeItem, MediaRangePick } from "./helpers/media-range";
 export {
   rangeOfPick,
   isPickedRange,
+  isInsertAt,
   isInsertPick,
   isInsertFit,
   isInsertClipEnabled,
@@ -200,6 +201,7 @@ export {
   insertClipElement,
   addInsertedClip,
   insertOfferFor,
+  insertLandingAtPlayhead,
   contentTypeOf,
   isInsertableFormat,
   isStoredMediaUrl,
@@ -234,7 +236,11 @@ export {
   isRecordingPiece,
   insertedClipLabel,
   canLiftForReorder,
+  inspectorPanelsFor,
 } from "./helpers/recording-piece";
+// Where an insert at the playhead would land (a stable getter for the picker's `insertAt`): the
+// studio's My assets and Public adds call it; the canvas drop gets it from PlayerManager.
+export { useInsertLandingAt } from "./hooks/use-insert-landing";
 // The playhead a press reads (split and delete at the playhead, insert at the playhead).
 export { playheadTimeSec } from "./helpers/playhead-time";
 export {

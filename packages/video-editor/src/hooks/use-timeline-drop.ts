@@ -220,7 +220,7 @@ export function useTimelineDrop({
         // the request is today's.
         let range: PickedMediaRange | undefined;
         if (data.type === "video") {
-          const pick = await pickMediaRange(timelineDropPickItem(track, data));
+          const pick = await pickMediaRange(timelineDropPickItem(track, data, pos.timeSec));
           if (pick.kind === "cancel") return;
           range = rangeOfPick(pick);
         }

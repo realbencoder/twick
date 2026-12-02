@@ -36,11 +36,17 @@ export function useCanvasDrop({
   videoSize,
   onDrop,
   enabled = true,
+  insertLandingAt,
 }: {
   containerRef: React.RefObject<HTMLElement | null>;
   videoSize: { width: number; height: number };
   onDrop: (payload: CanvasDropPayload) => Promise<DropAddResult>;
   enabled?: boolean;
+  /**
+   * Where an insert at the playhead would land (useInsertLandingAt; stable), read only when the
+   * picker is offered insert, for the request's `insertAt`. Absent: the request carries none.
+   */
+  insertLandingAt?: () => number | undefined;
 }) {
   const handleDragOver = useCallback(
     (e: React.DragEvent) => {
@@ -81,7 +87,10 @@ export function useCanvasDrop({
         // this file can't be inserted, R23; neither with the switch off).
         let range: PickedMediaRange | undefined;
         if (data.type === "video") {
-          const pick = await pickMediaRange({ url: data.url, ...insertOfferFor({ url: data.url }) });
+          const pick = await pickMediaRange({
+            url: data.url,
+            ...insertOfferFor({ url: data.url }, "layer", insertLandingAt),
+          });
           if (pick.kind === "cancel") return;
           range = rangeOfPick(pick);
         }
@@ -110,7 +119,9 @@ export function useCanvasDrop({
         const uploadedUrl = await uploadDroppedFile(file);
         if (!uploadedUrl) return;
         const offer =
-          detectedType === "video" ? insertOfferFor({ url: uploadedUrl, contentType: file.type }) : undefined;
+          detectedType === "video"
+            ? insertOfferFor({ url: uploadedUrl, contentType: file.type }, "layer", insertLandingAt)
+            : undefined;
         await addDroppedUpload(
           { type: detectedType, url: uploadedUrl, name: file.name },
           (range) =>
@@ -127,7 +138,7 @@ export function useCanvasDrop({
         return;
       }
     },
-    [enabled, containerRef, videoSize, onDrop]
+    [enabled, containerRef, videoSize, onDrop, insertLandingAt]
   );
 
   const handleDragLeave = useCallback((e: React.DragEvent) => {

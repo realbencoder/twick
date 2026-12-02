@@ -12,6 +12,7 @@ import {
   insertOfferFor,
   isInsertPick,
   pickMediaRange,
+  useInsertLandingAt,
 } from "@twick/video-editor";
 import type { MediaItem, MediaRangePick, PickedMediaRange } from "@twick/video-editor";
 import { getMediaManager } from "../components/shared";
@@ -86,6 +87,8 @@ export const useMediaPanel = (
 ): MediaPanelState & MediaPanelActions => {
   const { items, searchQuery, setSearchQuery, addItem, isLoading } =
     useMedia(type);
+  // Where an insert at the playhead would land (stable getter, read only beside the insert hint).
+  const insertLandingAt = useInsertLandingAt();
   const mediaManager = getMediaManager();
 
   /**
@@ -96,7 +99,8 @@ export const useMediaPanel = (
    *
    * Insert a clip into the video: the picker is offered insert (the `mode` hint) only while the
    * host's switch is on and the file can be inserted, or told why not (insertOfferFor: the hint,
-   * or the reason the window shows on its disabled insert, R23). An insert pick builds the
+   * or the reason the window shows on its disabled insert, R23), with `insertAt` (where it would
+   * land at the playhead) only beside the hint. An insert pick builds the
    * flagged element (buildInsertedClipElement: refused with words for a file that is not MP4, MOV
    * or WebM, or not stored) and hands it to `addElement`, whose useEditorManager ripples it into
    * the main track at the playhead. Any other pick is today's layer add, unchanged.
@@ -107,7 +111,8 @@ export const useMediaPanel = (
     if (type === "video") {
       const source = { url: item.url, contentType: contentTypeOf(item) };
       const choice =
-        pick ?? (await pickMediaRange({ url: item.url, name: item.name, ...insertOfferFor(source) }));
+        pick ??
+        (await pickMediaRange({ url: item.url, name: item.name, ...insertOfferFor(source, "layer", insertLandingAt) }));
       if (choice.kind === "cancel") return;
       if (isInsertPick(choice)) {
         const inserted = buildInsertedClipElement(source, choice, videoResolution);

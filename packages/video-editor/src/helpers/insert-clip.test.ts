@@ -39,6 +39,7 @@ import {
   contentTypeOf,
   insertClipElement,
   insertClipMessage,
+  insertLandingAtPlayhead,
   insertOfferFor,
   isInsertableFormat,
   isStoredMediaUrl,
@@ -815,5 +816,74 @@ describe("M6: the outcome says whether the insert announced a FAILURE (settled t
     });
     expect(failures()).toBe(0);
     expect(refusals()).toEqual(["disabled", "format", "not-stored"]);
+  });
+});
+
+describe("insertAt: where the clip will land, sent only with the insert hint", () => {
+  const at = (v: number | undefined) => vi.fn(() => v);
+
+  it("insertOfferFor: switch off, nothing, and the landing time is never even read", () => {
+    const getter = at(4);
+    expect(insertOfferFor({ url: CLIP }, "layer", getter)).toStrictEqual({});
+    expect(getter).not.toHaveBeenCalled();
+  });
+
+  it("insertOfferFor, switch on, an eligible file: the hint and the landing time", () => {
+    enableInsert();
+    expect(insertOfferFor({ url: CLIP }, "layer", at(4.5))).toStrictEqual({ mode: "layer", insertAt: 4.5 });
+    expect(insertOfferFor({ url: CLIP }, "insert", at(0))).toStrictEqual({ mode: "insert", insertAt: 0 });
+    // No getter, or no usable answer: the hint alone.
+    expect(insertOfferFor({ url: CLIP })).toStrictEqual({ mode: "layer" });
+    for (const v of [undefined, NaN, Infinity, -1]) {
+      expect(insertOfferFor({ url: CLIP }, "layer", at(v))).toStrictEqual({ mode: "layer" });
+    }
+  });
+
+  it("insertOfferFor, switch on, a file that cannot be inserted: the reason only (no landing time read)", () => {
+    enableInsert();
+    const getter = at(4);
+    expect(insertOfferFor({ url: "https://cdn/x/clip.mkv" }, "layer", getter)).toStrictEqual({ insertBlocked: "format" });
+    expect(insertOfferFor({ url: "blob:https://app/a" }, "layer", getter)).toStrictEqual({ insertBlocked: "source" });
+    expect(getter).not.toHaveBeenCalled();
+  });
+
+  it("pickMediaRange sends insertAt only together with the hint", async () => {
+    const bridge = vi.fn(async () => null);
+    win[PICK_MEDIA_RANGE_BRIDGE] = bridge;
+    // Switch off: today's request, even when a caller hands it both.
+    await pickMediaRange({ url: CLIP, mode: "layer", insertAt: 3 });
+    enableInsert();
+    await pickMediaRange({ url: CLIP, mode: "layer", insertAt: 3 });
+    // No hint (a path that does not offer insert): never sent.
+    await pickMediaRange({ url: CLIP, insertAt: 3 });
+    // A reason instead of the hint: never sent.
+    await pickMediaRange({ url: CLIP, mode: "insert", insertBlocked: "format", insertAt: 3 });
+    // Not a usable time: never sent.
+    await pickMediaRange({ url: CLIP, mode: "insert", insertAt: NaN });
+    await pickMediaRange({ url: CLIP, mode: "insert", insertAt: -2 });
+    expect(bridge.mock.calls).toEqual([
+      [{ url: CLIP }],
+      [{ url: CLIP, mode: "layer", insertAt: 3 }],
+      [{ url: CLIP }],
+      [{ url: CLIP, insertBlocked: "format" }],
+      [{ url: CLIP, mode: "insert" }],
+      [{ url: CLIP, mode: "insert" }],
+    ]);
+  });
+
+  it("insertLandingAtPlayhead: the engine's landing for the playhead (the controller's time first)", () => {
+    const { editor } = seeded("landing-playhead");
+    // Main [rec 0-10]: inside a piece the exact time; past the end, the end.
+    expect(insertLandingAtPlayhead(editor, () => 4.25)).toBe(4.25);
+    expect(insertLandingAtPlayhead(editor, () => 30)).toBe(10);
+    expect(insertLandingAtPlayhead(editor, () => 9.99)).toBe(10);
+    win.__webcodecs_controller = { getCurrentTimeSec: () => 2.5 };
+    vi.stubGlobal("__webcodecs_controller", win.__webcodecs_controller);
+    expect(insertLandingAtPlayhead(editor, () => 7)).toBe(2.5);
+  });
+
+  it("insertLandingAtPlayhead: no video track, no landing time", () => {
+    const { editor } = seeded("landing-no-main", { noMain: true });
+    expect(insertLandingAtPlayhead(editor, () => 3)).toBeUndefined();
   });
 });

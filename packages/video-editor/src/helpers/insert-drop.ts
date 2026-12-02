@@ -1,4 +1,4 @@
-import { TRACK_TYPES, type Track } from "@twick/timeline";
+import { TRACK_TYPES, resolveInsertLandingTime, type Track } from "@twick/timeline";
 import { isMainVideoTrack } from "./editor.utils";
 import { TIMELINE_DROP_MEDIA_TYPE } from "./constants";
 import type { DroppableAssetType } from "./asset-type";
@@ -99,11 +99,20 @@ export function timelineDragOver(
 }
 
 /**
- * What the picker is asked for a VIDEO dropped on `track` (on the RAW url, before any proxy). On
- * the video track with insert offered: the insert hint, opening the window on "Insert here", or for
- * a file that cannot be inserted the reason (R23: insertOfferFor). Anywhere else, and with the
+ * What the picker is asked for a VIDEO dropped on `track` at `dropTime` (on the RAW url, before any
+ * proxy). On the video track with insert offered: the insert hint, opening the window on "Insert
+ * here", with `insertAt` where the clip will land (resolveInsertLandingTime at the drop time), or
+ * for a file that cannot be inserted the reason (R23: insertOfferFor). Anywhere else, and with the
  * switch off: exactly today's `{ url }`. The drag payload's name is made up, so it is never sent.
  */
-export function timelineDropPickItem(track: Track | null | undefined, data: { url: string }): PickMediaRangeItem {
-  return offersInsertDrop(track, "video") ? { url: data.url, ...insertOfferFor({ url: data.url }, "insert") } : { url: data.url };
+export function timelineDropPickItem(
+  track: Track | null | undefined,
+  data: { url: string },
+  dropTime: number
+): PickMediaRangeItem {
+  if (!track || !offersInsertDrop(track, "video")) return { url: data.url };
+  return {
+    url: data.url,
+    ...insertOfferFor({ url: data.url }, "insert", () => resolveInsertLandingTime(track.getElements(), dropTime)),
+  };
 }

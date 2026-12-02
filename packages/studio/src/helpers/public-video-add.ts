@@ -29,12 +29,14 @@ export async function addPublicVideo(
     proxy: (url: string) => Promise<string | null>;
     add: (proxied: MediaItem, pick: MediaRangePick) => Promise<void>;
     onProxyStart?: () => void;
+    /** Where an insert at the playhead would land, read only beside the insert hint (`insertAt`). */
+    insertLandingAt?: () => number | undefined;
   }
 ): Promise<"added" | "cancelled" | "failed"> {
   // No name: a provider's title is not the file's name.
   const pick = await pickMediaRange({
     url: item.url,
-    ...insertOfferFor({ url: item.url, contentType: contentTypeOf(item) }),
+    ...insertOfferFor({ url: item.url, contentType: contentTypeOf(item) }, "layer", deps.insertLandingAt),
   });
   if (pick.kind === "cancel") return "cancelled";
 

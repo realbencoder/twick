@@ -66,13 +66,22 @@ const isInsertBlockedReason = (v: unknown): v is InsertBlockedReason => v === "f
  * `insertBlocked` (R23) replaces the hint when the path offers insert but this file cannot be
  * inserted; it is sent only while the switch is on, and never with `mode` (a request that names a
  * reason sends no hint). Callers get both fields, exclusively, from insertOfferFor.
+ *
+ * `insertAt` rides ONLY with the hint: the timeline seconds where an insert would land
+ * (resolveInsertLandingTime at the playhead, or at the drop time for a drop onto the video track),
+ * so the host can measure the creator's loudness around the real insert point. A finite number at
+ * or after 0; anything else is never sent.
  */
 export interface PickMediaRangeItem {
   url: string;
   name?: string;
   mode?: MediaAddMode;
   insertBlocked?: InsertBlockedReason;
+  insertAt?: number;
 }
+
+/** A landing time worth sending: a finite number at or after 0. */
+export const isInsertAt = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
 
 /** `whole`: no picker (a non-app host), add the whole clip as before. `cancel`: add nothing. */
 export type MediaRangePick =
@@ -137,8 +146,10 @@ export async function pickMediaRange(item: PickMediaRangeItem): Promise<MediaRan
   const blocked = insertOn && isInsertBlockedReason(item.insertBlocked) ? item.insertBlocked : undefined;
   const offersInsert = insertOn && !blocked && isMediaAddMode(item.mode);
   const request: PickMediaRangeItem = item.name ? { url: item.url, name: item.name } : { url: item.url };
-  if (offersInsert) request.mode = item.mode;
-  else if (blocked) request.insertBlocked = blocked;
+  if (offersInsert) {
+    request.mode = item.mode;
+    if (isInsertAt(item.insertAt)) request.insertAt = item.insertAt;
+  } else if (blocked) request.insertBlocked = blocked;
   try {
     const answer: unknown = await bridge(request);
     if (answer === null) return { kind: "cancel" };

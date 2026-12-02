@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "../../styles/video-editor.css";
 import { usePlayerManager } from "../../hooks/use-player-manager";
 import { useCanvasDrop } from "../../hooks/use-canvas-drop";
+import { useInsertLandingAt } from "../../hooks/use-insert-landing";
 import { throttle } from "../../helpers/function.utils";
 import type { CanvasConfig } from "../../helpers/types";
 import { CanvasContextMenu } from "./canvas-context-menu";
@@ -84,11 +85,14 @@ export const PlayerManager = ({
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; elementId: string } | null>(null);
   const closeContextMenu = useCallback(() => setContextMenu(null), []);
 
+  // Where an insert at the playhead would land, for the picker's `insertAt` (stable getter).
+  const insertLandingAt = useInsertLandingAt();
   const { handleDragOver, handleDragLeave, handleDrop } = useCanvasDrop({
     containerRef,
     videoSize: { width: videoProps.width, height: videoProps.height },
     onDrop: handleDropOnCanvas,
     enabled: !!handleDropOnCanvas && canvasMode,
+    insertLandingAt,
   });
 
   useEffect(() => {

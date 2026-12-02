@@ -10,12 +10,13 @@
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { ImageElement, INSERTED_CLIP_KEY, TextElement, VideoElement } from "@twick/timeline";
+import { AudioElement, ImageElement, INSERTED_CLIP_KEY, TextElement, VideoElement } from "@twick/timeline";
 import {
   INSERTED_CLIP_CLASS,
   INSERTED_CLIP_FALLBACK_COLOR,
   canLiftForReorder,
   insertedClipLabel,
+  inspectorPanelsFor,
   isInsertedElement,
   isRecordingPiece,
 } from "./recording-piece";
@@ -128,5 +129,20 @@ describe("the stylesheet and the inline fallback agree", () => {
     expect(value).toBe(INSERTED_CLIP_FALLBACK_COLOR);
     // Distinct from the recording's green (the default video colour).
     expect(INSERTED_CLIP_FALLBACK_COLOR.toLowerCase()).not.toBe("#059669");
+  });
+});
+
+describe("inspectorPanelsFor: an inserted clip gets the host's panel, not the fork's Playback", () => {
+  it("an inserted clip: no Playback (rate, volume 0-200%), the host's video slot instead", () => {
+    expect(inspectorPanelsFor(video(CLIP, true))).toEqual({ playback: false, hostVideoExtra: true });
+  });
+
+  it("everything else exactly as before: Playback for a video or a sound, no host video slot", () => {
+    expect(inspectorPanelsFor(video(REC))).toEqual({ playback: true, hostVideoExtra: false });
+    expect(inspectorPanelsFor(video(REC, "true"))).toEqual({ playback: true, hostVideoExtra: false });
+    expect(inspectorPanelsFor(new AudioElement("https://cdn/x.mp3"))).toEqual({ playback: true, hostVideoExtra: false });
+    expect(inspectorPanelsFor(new ImageElement("https://cdn/x.png", CANVAS))).toEqual({ playback: false, hostVideoExtra: false });
+    expect(inspectorPanelsFor(new TextElement("hi"))).toEqual({ playback: false, hostVideoExtra: false });
+    expect(inspectorPanelsFor(null)).toEqual({ playback: false, hostVideoExtra: false });
   });
 });
