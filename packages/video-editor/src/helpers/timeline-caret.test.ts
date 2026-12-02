@@ -2,8 +2,9 @@
  * Insert a clip into the video, Task B4: the two orange carets on the main track.
  * - The INSERT caret (a library video dragged over the video track) sits where rippleInsertAt will
  *   put the clip: the exact drop time, with the engine's own landing rules only (past the end: the
- *   end; within one frame of a piece edge: that edge; inside another insert: its nearer edge). It is
- *   checked here against the real engine's answer, time by time, so the caret cannot drift from it.
+ *   end; within one frame of a piece edge: that edge; inside another insert: its nearer edge). Both
+ *   read the one exported resolver (resolveInsertLandingTime); the parity test against the real
+ *   engine's answer, time by time, fails if rippleInsertAt ever stops delegating to it.
  * - The REORDER caret never shows for an inserted clip (the engine refuses to reorder one).
  *
  * Run (the fork has no vitest of its own; the app checkout's binary is used):

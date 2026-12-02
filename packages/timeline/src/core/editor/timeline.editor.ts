@@ -5,7 +5,7 @@ import {
   getTotalDuration,
   MIN_SPLIT_PIECE_SECONDS,
 } from "../../utils/timeline.utils";
-import { isInsertedClip } from "../../utils/inserted-clip";
+import { isInsertedClip, resolveInsertLandingTime } from "../../utils/inserted-clip";
 import { migrateProject, CURRENT_PROJECT_VERSION } from "../../utils/migrations";
 import { TRACK_TYPES } from "../../utils/constants";
 import { Track } from "../track/track";
@@ -1615,21 +1615,12 @@ export class TimelineEditor {
   }
 
   /**
-   * Where rippleInsertAt puts a clip asked for at `time` on `main` (see rippleInsertAt). The edge
-   * tests use canSplitElement's own expressions, so a time that does not snap always splits.
+   * Where rippleInsertAt puts a clip asked for at `time` on `main` (see rippleInsertAt): the one
+   * pure resolver, resolveInsertLandingTime (utils/inserted-clip.ts), which the editor's insert
+   * caret also shows, so the caret and the insert can never disagree.
    */
   private resolveInsertTime(main: Track, time: number): number {
-    const els = [...main.getElements()].sort((a, b) => a.getStart() - b.getStart());
-    const end = els.reduce((m, el) => Math.max(m, el.getEnd()), 0);
-    const t = Math.max(0, Math.min(end, time));
-    const piece = els.find((el) => el.getStart() < t && t < el.getEnd());
-    if (!piece) return t;
-    const s = piece.getStart();
-    const e = piece.getEnd();
-    if (isInsertedClip(piece)) return t - s <= e - t ? s : e;
-    if (t - s < MIN_SPLIT_PIECE_SECONDS) return s;
-    if (e - t < MIN_SPLIT_PIECE_SECONDS) return e;
-    return t;
+    return resolveInsertLandingTime(main.getElements(), time);
   }
 
   /**

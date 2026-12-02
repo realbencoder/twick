@@ -1,4 +1,4 @@
-import { MIN_SPLIT_PIECE_SECONDS, isInsertedClip, type TrackElement } from "@twick/timeline";
+import { isInsertedClip, resolveInsertLandingTime, type TrackElement } from "@twick/timeline";
 
 /**
  * The orange carets over the main track (timeline-view.tsx). Pure: they read the main track's
@@ -11,25 +11,15 @@ const byStart = (els: readonly TrackElement[]): TrackElement[] =>
 /**
  * Where `TimelineEditor.rippleInsertAt` puts a clip asked for at `time`: the insert caret's time
  * while a library video is dragged over the video track. The drop hands the engine the exact drop
- * time, so the caret shows the engine's own answer, its resolveInsertTime mirrored (a test checks
- * the two agree, time by time):
+ * time, and this is the engine's own resolver (resolveInsertLandingTime, which rippleInsertAt
+ * delegates to), so the caret and the insert can never disagree:
  * - the exact time, never the timeline's magnetic snapping (playhead, clip edges);
  * - clamped into [0, the main track's end] (past the end it lands at the end);
- * - within one frame (MIN_SPLIT_PIECE_SECONDS) of a recording piece's edge: that edge (no sliver);
+ * - within one frame of a recording piece's edge: that edge (no sliver);
  * - inside another inserted clip: its nearer edge (an insert never splits an insert).
  */
 export function insertLandingTime(mainElements: readonly TrackElement[], time: number): number {
-  const els = byStart(mainElements);
-  const end = els.reduce((m, el) => Math.max(m, el.getEnd()), 0);
-  const t = Math.max(0, Math.min(end, time));
-  const piece = els.find((el) => el.getStart() < t && t < el.getEnd());
-  if (!piece) return t;
-  const s = piece.getStart();
-  const e = piece.getEnd();
-  if (isInsertedClip(piece)) return t - s <= e - t ? s : e;
-  if (t - s < MIN_SPLIT_PIECE_SECONDS) return s;
-  if (e - t < MIN_SPLIT_PIECE_SECONDS) return e;
-  return t;
+  return resolveInsertLandingTime(mainElements, time);
 }
 
 /**

@@ -26,7 +26,7 @@ import { AudioElement } from "../elements/audio.element";
 import { CaptionElement } from "../elements/caption.element";
 import { TextElement } from "../elements/text.element";
 import { ImageElement } from "../elements/image.element";
-import { isInsertedClip, INSERTED_CLIP_KEY } from "../../utils/inserted-clip";
+import { isInsertedClip, INSERTED_CLIP_KEY, resolveInsertLandingTime } from "../../utils/inserted-clip";
 import { ProjectJSON } from "../../types";
 
 const REC_SRC = "https://example.com/recording.mp4";
@@ -765,5 +765,32 @@ describe("rippleInsertAt: refusals change nothing", () => {
       expect(snapshot(editor)).toEqual(before);
       expect(history.snapshots).toBe(n);
     }
+  });
+});
+
+describe("resolveInsertLandingTime: the one landing rule (rippleInsertAt and the editor's caret)", () => {
+  /** Main [rec 0-5][insert 5-8][rec 8-12], handed over in any order. */
+  const main = () => {
+    const ins = video(CLIP_SRC, 5, 8, 2);
+    ins.setProps({ ...ins.getProps(), [INSERTED_CLIP_KEY]: true, fit: "fit" });
+    return [video(REC_SRC, 0, 5, 0), ins, video(REC_SRC, 8, 12, 5)];
+  };
+
+  it("the exact time, the insert's nearer edge, a piece's edge within one frame, the end, 0", () => {
+    expect(resolveInsertLandingTime(main(), 2.37)).toBe(2.37);
+    expect(resolveInsertLandingTime(main(), 6.4)).toBe(5);
+    expect(resolveInsertLandingTime(main(), 7.1)).toBe(8);
+    expect(resolveInsertLandingTime(main(), 4.99)).toBe(5);
+    expect(resolveInsertLandingTime(main(), 0.01)).toBe(0);
+    expect(resolveInsertLandingTime(main(), 40)).toBe(12);
+    expect(resolveInsertLandingTime(main(), -1)).toBe(0);
+    expect(resolveInsertLandingTime([], 3)).toBe(0);
+  });
+
+  it("reads the elements in start order, whatever order they come in", () => {
+    const reversed = main().reverse();
+    expect(resolveInsertLandingTime(reversed, 6.4)).toBe(5);
+    expect(resolveInsertLandingTime(reversed, 4.99)).toBe(5);
+    expect(resolveInsertLandingTime(reversed, 40)).toBe(12);
   });
 });
