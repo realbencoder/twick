@@ -11,7 +11,8 @@ import {
 } from "@twick/timeline";
 import { useEffect, useRef } from "react";
 import { placeKeepingLength } from "../helpers/media-range";
-import { insertClipElement, playheadTimeSec } from "../helpers/insert-clip";
+import { insertClipElement } from "../helpers/insert-clip";
+import { playheadTimeSec } from "../helpers/playhead-time";
 import { isMainVideoTrack } from "../helpers/editor.utils";
 
 /**

@@ -203,10 +203,11 @@ export {
   isStoredMediaUrl,
   clampInsertVolume,
   insertClipMessage,
-  playheadTimeSec,
   INSERT_CLIP_REFUSED_EVENT,
 } from "./helpers/insert-clip";
 export type { InsertClipRefusal, InsertClipSource, InsertClipOutcome } from "./helpers/insert-clip";
+// The playhead a press reads (split and delete at the playhead, insert at the playhead).
+export { playheadTimeSec } from "./helpers/playhead-time";
 export {
   useTimelineDrop,
   dropMediaOnTimeline,

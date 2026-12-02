@@ -13,7 +13,7 @@ import {
   playheadCutMessage,
 } from "../../helpers/playhead-cut";
 import { setCutPreview } from "../../helpers/cut-preview";
-import { playheadTimeSec } from "../../helpers/insert-clip";
+import { playheadTimeSec } from "../../helpers/playhead-time";
 
 const ControlManager = ({
   trackZoom,

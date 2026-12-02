@@ -40,7 +40,7 @@ export const INSERT_CLIP_REFUSED_EVENT = "twick-insert-clip-refused";
 
 export type InsertClipRefusal =
   | "format"
-  | "not-in-library"
+  | "not-stored"
   | "main-locked"
   | "no-main-track"
   | "too-short"
@@ -48,7 +48,7 @@ export type InsertClipRefusal =
 
 const INSERT_CLIP_MESSAGES: Record<InsertClipRefusal, string> = {
   format: "Only MP4, MOV or WebM clips can be inserted into your video. You can still play this one on top.",
-  "not-in-library": "This clip isn't saved in My assets yet, so it can't be inserted. Add it to My assets, then try again.",
+  "not-stored": "This video can't be inserted. You can still add it on top instead.",
   "main-locked": "The video track is locked. Unlock it to insert a clip.",
   "no-main-track": "There's no video track to insert the clip into.",
   "too-short": "That part of the clip is too short to insert. Choose a longer part.",
@@ -125,9 +125,23 @@ export function isInsertableFormat(url: string, contentType?: string): boolean {
 }
 
 /**
- * Whether `url` is a stored media url an insert may keep as its src: http(s) and not a signed link
- * (an `X-Amz-Signature` or `X-Amz-Credential` query expires and the export refuses it). Never a
- * blob:, data: or file: url: those die with the tab.
+ * Query keys (lowercased) that mark a SIGNED link, which expires and which the export refuses:
+ * S3 SigV4 (`X-Amz-Signature`, `X-Amz-Credential`), S3 SigV2 (`AWSAccessKeyId`, `Signature`) and
+ * CloudFront signed urls (`Signature`, `Key-Pair-Id`, `Policy`).
+ */
+const SIGNED_URL_KEYS = new Set([
+  "x-amz-signature",
+  "x-amz-credential",
+  "awsaccesskeyid",
+  "signature",
+  "key-pair-id",
+  "policy",
+]);
+
+/**
+ * Whether `url` is a stored media url an insert may keep as its src: https (the media CDN url a
+ * layer gets) and not a signed link (SIGNED_URL_KEYS). Never http:, and never a blob:, data: or
+ * file: url: those die with the tab.
  */
 export function isStoredMediaUrl(url: string): boolean {
   let u: URL;
@@ -136,10 +150,9 @@ export function isStoredMediaUrl(url: string): boolean {
   } catch {
     return false;
   }
-  if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+  if (u.protocol !== "https:") return false;
   for (const key of u.searchParams.keys()) {
-    const k = key.toLowerCase();
-    if (k === "x-amz-signature" || k === "x-amz-credential") return false;
+    if (SIGNED_URL_KEYS.has(key.toLowerCase())) return false;
   }
   return true;
 }
@@ -191,7 +204,7 @@ const fullCanvasFrame = (size: Size): Frame => ({ x: 0, y: 0, size: [size.width,
  * Builds the inserted clip for an insert pick, or refuses (logged, announced, null):
  * - not an insert pick with a real fit: a loud failure (`twick-media-add-failed`);
  * - the switch off: `disabled`;
- * - a src that is not a stored media url (blob:, data:, a signed link): `not-in-library`;
+ * - a src that is not a stored media url (blob:, data:, a signed link): `not-stored`;
  * - not MP4, MOV or WebM (content type, else the url's extension): `format`.
  * The element is a layer's VideoElement on the same url (`new VideoElement(url, parentSize)`) with
  * the picked part applied (applyMediaRange: `props.time` = inSec, preset length out - in), then
@@ -212,7 +225,7 @@ export function buildInsertedClipElement(
     return null;
   }
   if (!isStoredMediaUrl(item.url)) {
-    refuseInsert("not-in-library", item.url);
+    refuseInsert("not-stored", item.url);
     return null;
   }
   if (!isInsertableFormat(item.url, item.contentType)) {
@@ -244,8 +257,9 @@ export type InsertClipOutcome = { inserted: true; at: number; element: VideoElem
 /**
  * Inserts a built clip (buildInsertedClipElement) into the main track at `time` (the playhead, or
  * a drop time). Never rejects; every outcome but success is logged and announced here.
- * - The switch is read again (insert is honoured only while it is on), and a missing or locked
- *   video track is refused before the probe.
+ * - The switch is read again (insert is honoured only while it is on), the src is checked again
+ *   (isStoredMediaUrl: `not-stored`), and a missing or locked video track is refused, all before
+ *   the probe.
  * - The probe is the layer's (`updateVideoMeta`, as ElementAdder runs it) without its contain-fit
  *   frame, so the full-canvas frame stays. A clip that fails to load is `twick-media-add-failed`.
  * - `props.fileDuration` is set from the probe, so grow-back (seamSourceBudget) never depends on a
@@ -268,6 +282,12 @@ export async function insertClipElement(
   }
   if (!isInsertClipEnabled()) {
     refuseInsert("disabled", clip.getSrc());
+    return refused;
+  }
+  // Read again here, not only in the builder: an element can reach this export without it (B4's
+  // drop, a host), and a blob: or signed src must never be stored.
+  if (!isStoredMediaUrl(clip.getSrc())) {
+    refuseInsert("not-stored", clip.getSrc());
     return refused;
   }
   const before = mainTrackRefusal(editor);
@@ -327,17 +347,4 @@ export async function addInsertedClip(
   const element = buildInsertedClipElement(item, pick, parentSize);
   if (!element) return { inserted: false };
   return insertClipElement(editor, element, time);
-}
-
-/**
- * The playhead a press reads, the same source as split at the playhead: the host player
- * controller's own time (`__webcodecs_controller.getCurrentTimeSec()`) when it is a finite number,
- * else `fallback` (the live-player context's getCurrentTime, fed on a 50 ms throttle, so it can sit
- * a frame behind the picture).
- */
-export function playheadTimeSec(fallback: () => number): number {
-  const controller = (globalThis as { __webcodecs_controller?: { getCurrentTimeSec?: () => number } })
-    .__webcodecs_controller;
-  const t = typeof controller?.getCurrentTimeSec === "function" ? controller.getCurrentTimeSec() : undefined;
-  return typeof t === "number" && Number.isFinite(t) ? t : fallback();
 }

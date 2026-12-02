@@ -14,7 +14,8 @@ import { useLivePlayerContext } from "@twick/live-player";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createElementFromDrop } from "./use-timeline-drop";
 import { isInsertPick, placeKeepingLength } from "../helpers/media-range";
-import { addInsertedClip, playheadTimeSec } from "../helpers/insert-clip";
+import { addInsertedClip } from "../helpers/insert-clip";
+import { playheadTimeSec } from "../helpers/playhead-time";
 import type { CanvasDropPayload } from "./use-canvas-drop";
 import type { CanvasConfig } from "../helpers/types";
 
@@ -181,11 +182,13 @@ export const usePlayerManager = ({
         const insertTime = playheadTimeSec(getCurrentTime);
         const outcome = await addInsertedClip(editor, { url, contentType }, range, videoResolution, insertTime);
         if (outcome.inserted) {
+          // Seek to where the clip actually landed (rippleInsertAt can snap the time to a nearby
+          // edge), so the canvas shows the inserted clip's first frame.
           setSelectedItem(outcome.element);
           currentChangeLog.current = currentChangeLog.current + 1;
           editor.refresh();
-          setSeekTime(insertTime);
-          updateCanvasRef.current(insertTime, true);
+          setSeekTime(outcome.at);
+          updateCanvasRef.current(outcome.at, true);
         }
         return;
       }

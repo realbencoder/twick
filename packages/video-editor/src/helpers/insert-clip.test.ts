@@ -42,8 +42,8 @@ import {
   insertHintFor,
   isInsertableFormat,
   isStoredMediaUrl,
-  playheadTimeSec,
 } from "./insert-clip";
+import { isInsertPick } from "./media-range";
 import { addDroppedUpload, createElementFromDrop } from "../hooks/use-timeline-drop";
 
 const CANVAS = { width: 1080, height: 1920 };
@@ -133,17 +133,39 @@ describe("which files can be inserted", () => {
     }
   });
 
-  it("only a stored https/http url counts: never blob:, data: or a signed link", () => {
+  it("only a stored https url counts: never http:, blob:, data: or file:", () => {
     expect(isStoredMediaUrl(CLIP)).toBe(true);
-    expect(isStoredMediaUrl("http://localhost:3000/media/org-1/a.mp4")).toBe(true);
+    expect(isStoredMediaUrl(`${CLIP}?v=2`)).toBe(true);
+    expect(isStoredMediaUrl("http://localhost:3000/media/org-1/a.mp4")).toBe(false);
+    expect(isStoredMediaUrl("http://cdn.example.com/media/org-1/a.mp4")).toBe(false);
     expect(isStoredMediaUrl("blob:https://app.example.com/0f1e2d3c")).toBe(false);
     expect(isStoredMediaUrl("data:video/mp4;base64,AAAA")).toBe(false);
     expect(isStoredMediaUrl("file:///Users/me/clip.mp4")).toBe(false);
-    expect(
-      isStoredMediaUrl("https://bucket.s3.amazonaws.com/media/org-1/a.mp4?X-Amz-Algorithm=AWS4&X-Amz-Signature=abc")
-    ).toBe(false);
-    expect(isStoredMediaUrl("https://bucket.s3.amazonaws.com/a.mp4?x-amz-credential=k")).toBe(false);
     expect(isStoredMediaUrl("not a url")).toBe(false);
+  });
+
+  it("never a signed link: S3 SigV4, S3 SigV2 or CloudFront, each key on its own too", () => {
+    const S3 = "https://bucket.s3.amazonaws.com/media/org-1/a.mp4";
+    const CF = "https://d111.cloudfront.net/media/org-1/a.mp4";
+    // The three query forms as they come.
+    expect(isStoredMediaUrl(`${S3}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=k&X-Amz-Signature=abc`)).toBe(false);
+    expect(isStoredMediaUrl(`${S3}?AWSAccessKeyId=AKIA&Expires=1700000000&Signature=abc`)).toBe(false);
+    expect(isStoredMediaUrl(`${CF}?Expires=1700000000&Signature=abc&Key-Pair-Id=K2`)).toBe(false);
+    expect(isStoredMediaUrl(`${CF}?Policy=eyJ&Signature=abc&Key-Pair-Id=K2`)).toBe(false);
+    // Each marking key alone, in any case, is enough.
+    for (const key of [
+      "X-Amz-Signature",
+      "x-amz-credential",
+      "AWSAccessKeyId",
+      "Signature",
+      "signature",
+      "Key-Pair-Id",
+      "Policy",
+    ]) {
+      expect(isStoredMediaUrl(`${CF}?${key}=x`)).toBe(false);
+    }
+    // A query that marks nothing is fine.
+    expect(isStoredMediaUrl(`${CF}?Expires=1700000000&t=1`)).toBe(true);
   });
 
   it("contentTypeOf reads a MIME type from the item's metadata only", () => {
@@ -232,8 +254,8 @@ describe("buildInsertedClipElement", () => {
       buildInsertedClipElement({ url: "blob:https://app.example.com/0f1e", contentType: "video/mp4" }, insertPick(), CANVAS)
     ).toBeNull();
     expect(buildInsertedClipElement({ url: `${CLIP}?X-Amz-Signature=abc` }, insertPick(), CANVAS)).toBeNull();
-    expect(refusals()).toEqual(["not-in-library", "not-in-library"]);
-    expect((events[0].detail as { message: string }).message).toBe(insertClipMessage("not-in-library"));
+    expect(refusals()).toEqual(["not-stored", "not-stored"]);
+    expect((events[0].detail as { message: string }).message).toBe(insertClipMessage("not-stored"));
     expect(warn).toHaveBeenCalledTimes(2);
   });
 
@@ -254,7 +276,7 @@ describe("buildInsertedClipElement", () => {
   });
 
   it("every user-facing message is plain: no em dash, no 'AI'", () => {
-    for (const reason of ["format", "not-in-library", "main-locked", "no-main-track", "too-short", "disabled"] as const) {
+    for (const reason of ["format", "not-stored", "main-locked", "no-main-track", "too-short", "disabled"] as const) {
       const m = insertClipMessage(reason);
       expect(m.length).toBeGreaterThan(10);
       expect(m).not.toMatch(/—|–|\bAI\b/);
@@ -494,6 +516,38 @@ describe("addInsertedClip: probe, fileDuration, rippleInsertAt at the playhead",
     expect(VideoElement.prototype.updateVideoMeta).not.toHaveBeenCalled();
   });
 
+  it("insertClipElement checks the src again: a flagged clip on a blob:, http: or signed url is refused, never stored", async () => {
+    enableInsert();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { editor, history } = seeded("b3-insert-src-recheck");
+    const before = snapshot(editor);
+    for (const src of [
+      "blob:https://app.example.com/0f1e",
+      "http://cdn.example.com/media/org-1/clip.mp4",
+      `${CLIP}?Expires=1&Signature=abc&Key-Pair-Id=K2`,
+    ]) {
+      const flagged = video(src, 0, 3, 2);
+      flagged.setProps({ ...flagged.getProps(), [INSERTED_CLIP_KEY]: true, fit: "fit", volume: 1 });
+      const outcome = await insertClipElement(editor, flagged, 4);
+      expect(outcome.inserted).toBe(false);
+    }
+    expect(refusals()).toEqual(["not-stored", "not-stored", "not-stored"]);
+    expect(snapshot(editor)).toEqual(before);
+    expect(history.snapshots).toBe(0);
+    expect(VideoElement.prototype.updateVideoMeta).not.toHaveBeenCalled();
+  });
+
+  it("the outcome says where the clip actually landed (a time a hair from a cut snaps to it)", async () => {
+    enableInsert();
+    const { editor } = seeded("b3-insert-snap");
+    // 9.99 s is under one frame from the recording's end at 10 s, so rippleInsertAt puts it at 10.
+    const outcome = await addInsertedClip(editor, { url: CLIP }, insertPick(), CANVAS, 9.99);
+    expect(outcome.inserted).toBe(true);
+    if (!outcome.inserted) return;
+    expect(outcome.at).toBe(10);
+    expect(outcome.element.getStart()).toBe(10);
+  });
+
   it("an engine that throws is a loud failure, never a rejection", async () => {
     enableInsert();
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -506,18 +560,6 @@ describe("addInsertedClip: probe, fileDuration, rippleInsertAt at the playhead",
     expect(failures()).toBe(1);
     expect(err).toHaveBeenCalled();
     expect(history.snapshots).toBe(0);
-  });
-});
-
-describe("playheadTimeSec: the playhead split-at-playhead reads", () => {
-  it("prefers the host player controller's time, else the context's", () => {
-    expect(playheadTimeSec(() => 3)).toBe(3);
-    vi.stubGlobal("__webcodecs_controller", { getCurrentTimeSec: () => 7.25 });
-    expect(playheadTimeSec(() => 3)).toBe(7.25);
-    vi.stubGlobal("__webcodecs_controller", { getCurrentTimeSec: () => Number.NaN });
-    expect(playheadTimeSec(() => 3)).toBe(3);
-    vi.stubGlobal("__webcodecs_controller", {});
-    expect(playheadTimeSec(() => 3)).toBe(3);
   });
 });
 
@@ -538,7 +580,24 @@ describe("addDroppedUpload (OS file drops) carries the hint and the insert pick"
     expect(adds).toStrictEqual([{ inSec: 1, outSec: 4, mode: "insert", fit: "blur", volume: 0.3 }]);
   });
 
-  it("without a hint (switch off, or a path that does not offer insert) the request is today's and an insert answer adds nothing", async () => {
+  it("switch off: the request is today's, even with a hint, and an insert answer lands as today's layer range (R24)", async () => {
+    const bridge = vi.fn(async () => ({ inSec: 1, outSec: 4, mode: "insert", fit: "blur" }));
+    win[PICK_MEDIA_RANGE_BRIDGE] = bridge;
+    const adds: unknown[] = [];
+    await addDroppedUpload(
+      { type: "video", url: CLIP, name: "clip.mp4" },
+      async (range) => {
+        adds.push(range);
+      },
+      "layer"
+    );
+    expect(bridge.mock.calls[0]).toEqual([{ url: CLIP, name: "clip.mp4" }]);
+    expect(adds).toStrictEqual([{ inSec: 1, outSec: 4 }]);
+    expect(events).toEqual([]);
+  });
+
+  it("switch on but no hint (a path that does not offer insert): an insert answer adds nothing", async () => {
+    enableInsert();
     const bridge = vi.fn(async () => ({ inSec: 1, outSec: 4, mode: "insert", fit: "blur" }));
     win[PICK_MEDIA_RANGE_BRIDGE] = bridge;
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -584,5 +643,53 @@ describe("switch off: a layer add builds exactly today's element", () => {
     expect(json(createElementFromDrop("video", CLIP, CANVAS, rangeOfPick(pick)))).toStrictEqual(
       json(todayDrop(CLIP, { inSec: 2, outSec: 7 }))
     );
+  });
+
+  it("R24, switch off: an answer with mode null or mode insert (fit, volume) is today's layer element", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const answer of [
+      { inSec: 2, outSec: 7, mode: null, fit: "fill", volume: 0.5 },
+      { inSec: 2, outSec: 7, mode: "insert", fit: "fill", volume: 0.5 },
+      { inSec: 2, outSec: 7, mode: "insert" },
+    ]) {
+      for (const hint of [undefined, "layer", "insert"] as const) {
+        win[PICK_MEDIA_RANGE_BRIDGE] = vi.fn(async () => answer);
+        const pick = await pickMediaRange({ url: CLIP, ...(hint ? { mode: hint } : {}) });
+        // The panel's own test (useMediaPanel): never an insert, so it builds the layer.
+        expect(isInsertPick(pick)).toBe(false);
+        expect(json(createElementFromDrop("video", CLIP, CANVAS, rangeOfPick(pick)))).toStrictEqual(
+          json(todayDrop(CLIP, { inSec: 2, outSec: 7 }))
+        );
+        expect(json(createElementFromDrop("video", CLIP, CANVAS, rangeOfPick(pick)))).toStrictEqual(
+          json(todayPanel(CLIP, { inSec: 2, outSec: 7 }))
+        );
+      }
+    }
+    expect(events).toEqual([]);
+    expect(err).not.toHaveBeenCalled();
+  });
+
+  it("R24, switch on: an unknown mode is a layer, and builds today's layer element", async () => {
+    enableInsert();
+    for (const mode of [null, "", "Layer", "replace"]) {
+      win[PICK_MEDIA_RANGE_BRIDGE] = vi.fn(async () => ({ inSec: 2, outSec: 7, mode, fit: "fill", volume: 0.5 }));
+      const pick = await pickMediaRange({ url: CLIP, mode: insertHintFor({ url: CLIP }) });
+      expect(isInsertPick(pick)).toBe(false);
+      expect(json(createElementFromDrop("video", CLIP, CANVAS, rangeOfPick(pick)))).toStrictEqual(
+        json(todayDrop(CLIP, { inSec: 2, outSec: 7 }))
+      );
+    }
+    expect(events).toEqual([]);
+  });
+
+  it("R24, switch on: an insert answer the request never offered is a cancel", async () => {
+    enableInsert();
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    win[PICK_MEDIA_RANGE_BRIDGE] = vi.fn(async () => ({ inSec: 2, outSec: 7, mode: "insert", fit: "fill" }));
+    // A file that cannot be inserted gets no hint.
+    const pick = await pickMediaRange({ url: CLIP, mode: insertHintFor({ url: "https://cdn/x/clip.mkv" }) });
+    expect(pick).toEqual({ kind: "cancel" });
+    expect(failures()).toBe(1);
+    expect(err).toHaveBeenCalledTimes(1);
   });
 });

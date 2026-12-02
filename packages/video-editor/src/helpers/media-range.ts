@@ -67,8 +67,8 @@ export type MediaRangePick =
   | ({ kind: "range" } & PickedMediaRange);
 
 /**
- * A real range: `outSec` after `inSec`, both finite, `inSec` at or after 0, and a `mode`, when
- * present, that is `layer` or `insert`. `fit` and `volume` are judged where they are used.
+ * A real range: `outSec` after `inSec`, both finite, `inSec` at or after 0 (today's rule, judged
+ * on `inSec` and `outSec` only). `mode`, `fit` and `volume` are judged where they are used.
  */
 export const isPickedRange = (r: unknown): r is PickedMediaRange => {
   const range = r as Partial<PickedMediaRange> | null;
@@ -79,19 +79,19 @@ export const isPickedRange = (r: unknown): r is PickedMediaRange => {
     Number.isFinite(range.inSec) &&
     Number.isFinite(range.outSec) &&
     range.inSec >= 0 &&
-    range.outSec > range.inSec &&
-    (range.mode === undefined || isMediaAddMode(range.mode))
+    range.outSec > range.inSec
   );
 };
 
 /**
  * The range fields of an answer or a pick, with `mode`, `fit` and `volume` only when present, so a
- * plain `{ inSec, outSec }` stays exactly that. `fit` rides only when it is a real fit; `volume`
- * rides as given (any number) and is clamped when the element is built.
+ * plain `{ inSec, outSec }` stays exactly that. `mode` rides only when it is `layer` or `insert`
+ * (anything else, `null` or `""` included, is missing: a layer); `fit` only when it is a real fit;
+ * `volume` as given (any number), clamped when the element is built.
  */
 const rangeFields = (r: PickedMediaRange): PickedMediaRange => {
   const out: PickedMediaRange = { inSec: r.inSec, outSec: r.outSec };
-  if (r.mode !== undefined) out.mode = r.mode;
+  if (isMediaAddMode(r.mode)) out.mode = r.mode;
   if (isInsertFit(r.fit)) out.fit = r.fit;
   if (typeof r.volume === "number") out.volume = r.volume;
   return out;
@@ -103,15 +103,21 @@ const rangeFields = (r: PickedMediaRange): PickedMediaRange => {
  * at or after 0) is also `cancel`, but a loud one: it logs and fires `twick-media-add-failed`, so
  * the creator sees the toast instead of a click that did nothing (rule #26).
  *
- * Insert a clip: the `mode` hint goes over only while the insert switch is on; with it off the
- * request is exactly today's. An answer with `mode: "insert"` is honoured only when this request
- * offered insert (it carried the hint) and the answer has a real `fit` (`fit`, `fill` or `blur`);
- * otherwise it is a loud cancel too, never a layer the creator did not choose.
+ * Insert a clip (Ruling R24):
+ * - Switch OFF (read when the request is made): the request and the pick are exactly today's.
+ *   Only `inSec` and `outSec` are judged; any `mode`, `fit` or `volume` is ignored, so even a
+ *   `mode: "insert"` answer lands as today's layer.
+ * - Switch ON: the `mode` hint goes over as given. A `mode` that is not `layer` or `insert`
+ *   (`null`, `""`, `"Layer"`) counts as missing: a layer. A `mode: "insert"` answer is honoured
+ *   only when this request offered insert (it carried the hint) and the answer has a real `fit`
+ *   (`fit`, `fill` or `blur`); otherwise it is a loud cancel too, never a layer the creator did
+ *   not choose.
  */
 export async function pickMediaRange(item: PickMediaRangeItem): Promise<MediaRangePick> {
   const bridge = pickerBridge();
   if (!bridge) return { kind: "whole" };
-  const offersInsert = isMediaAddMode(item.mode) && isInsertClipEnabled();
+  const insertOn = isInsertClipEnabled();
+  const offersInsert = insertOn && isMediaAddMode(item.mode);
   const request: PickMediaRangeItem = item.name ? { url: item.url, name: item.name } : { url: item.url };
   if (offersInsert) request.mode = item.mode;
   try {
@@ -119,6 +125,8 @@ export async function pickMediaRange(item: PickMediaRangeItem): Promise<MediaRan
     if (answer === null) return { kind: "cancel" };
     if (!isPickedRange(answer)) {
       console.error("[twick] the range picker answered something that is not a range; adding nothing", answer);
+    } else if (!insertOn) {
+      return { kind: "range", inSec: answer.inSec, outSec: answer.outSec };
     } else if (answer.mode === "insert" && !offersInsert) {
       console.error("[twick] the range picker answered insert, which this add did not offer; adding nothing", answer);
     } else if (answer.mode === "insert" && !isInsertFit(answer.fit)) {

@@ -196,38 +196,72 @@ describe("loud cancels", () => {
     }
   });
 
-  it("an insert this add did not offer is a cancel (switch off, or no hint sent)", async () => {
-    // Switch off: no hint went over, so an insert answer is never honoured.
-    const off = await loud({ inSec: 0, outSec: 3, mode: "insert", fit: "fit" }, "layer");
-    expect(off.pick).toEqual({ kind: "cancel" });
-    expect(off.logged).toBe(1);
-    expect(events).toEqual(["failed"]);
-    // Switch on, but this add sent no hint (the file cannot be inserted, or the path never offers it).
+  it("switch on: an insert this add did not offer (no hint sent) is a cancel", async () => {
+    // The file cannot be inserted, or the path never offers it, so no hint went over.
     enableInsert();
     const unoffered = await loud({ inSec: 0, outSec: 3, mode: "insert", fit: "fit" });
     expect(unoffered.pick).toEqual({ kind: "cancel" });
     expect(unoffered.logged).toBe(1);
     expect(events).toEqual(["failed"]);
   });
+});
 
-  it("a mode that is not layer or insert is not a range", async () => {
-    enableInsert();
-    const { pick, logged } = await loud({ inSec: 0, outSec: 3, mode: "replace" }, "layer");
-    expect(pick).toEqual({ kind: "cancel" });
-    expect(logged).toBe(1);
-    expect(events).toEqual(["failed"]);
+describe("Ruling R24: the switch decides how much of the answer is read", () => {
+  const quiet = async (answer: unknown, mode?: "layer" | "insert") => {
+    events = [];
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    bridge(answer);
+    const pick = await pickMediaRange({ url: URL_MP4, ...(mode ? { mode } : {}) });
+    const logged = err.mock.calls.length;
+    err.mockRestore();
+    return { pick, logged };
+  };
+
+  it("switch off: only inSec and outSec are judged; any mode (insert too), fit or volume is ignored", async () => {
+    for (const extra of [
+      { mode: null, fit: "fill", volume: 0.5 },
+      { mode: "insert", fit: "fill", volume: 0.5 },
+      { mode: "insert" },
+      { mode: "layer", fit: "zoom" },
+      { mode: "", volume: "loud" },
+      { mode: "Layer" },
+      { mode: "replace", fit: "blur" },
+    ]) {
+      for (const hint of [undefined, "layer", "insert"] as const) {
+        const { pick, logged } = await quiet({ inSec: 2, outSec: 7, ...extra }, hint);
+        expect(pick).toStrictEqual({ kind: "range", inSec: 2, outSec: 7 });
+        expect(isInsertPick(pick)).toBe(false);
+        expect(rangeOfPick(pick)).toStrictEqual({ inSec: 2, outSec: 7 });
+        expect(logged).toBe(0);
+        expect(events).toEqual([]);
+      }
+    }
   });
 
-  it("today's refusals still hold with the new fields present", async () => {
+  it("switch on: a mode that is not layer or insert (null, '', 'Layer', 'replace') counts as missing: a layer", async () => {
     enableInsert();
-    for (const answer of [
-      { inSec: 5, outSec: 5, mode: "insert", fit: "fit" },
-      { inSec: -1, outSec: 3, mode: "layer" },
-      { inSec: 0, outSec: Number.NaN, mode: "insert", fit: "fill" },
-    ]) {
-      const { pick } = await loud(answer, "layer");
-      expect(pick).toEqual({ kind: "cancel" });
-      expect(events).toEqual(["failed"]);
+    for (const mode of [null, "", "Layer", "replace", 1]) {
+      const { pick, logged } = await quiet({ inSec: 1, outSec: 4, mode, fit: "fill", volume: 0.5 }, "layer");
+      expect(pick).toStrictEqual({ kind: "range", inSec: 1, outSec: 4, fit: "fill", volume: 0.5 });
+      expect(isInsertPick(pick)).toBe(false);
+      expect(logged).toBe(0);
+      expect(events).toEqual([]);
+    }
+  });
+
+  it("today's refusals still hold with the new fields present, switch off or on", async () => {
+    for (const on of [false, true]) {
+      win[INSERT_CLIP_ENABLED_FLAG] = on;
+      for (const answer of [
+        { inSec: 5, outSec: 5, mode: "insert", fit: "fit" },
+        { inSec: -1, outSec: 3, mode: "layer" },
+        { inSec: 0, outSec: Number.NaN, mode: "insert", fit: "fill" },
+      ]) {
+        const { pick, logged } = await quiet(answer, "layer");
+        expect(pick).toEqual({ kind: "cancel" });
+        expect(logged).toBe(1);
+        expect(events).toEqual(["failed"]);
+      }
     }
   });
 });
