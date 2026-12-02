@@ -1,4 +1,4 @@
-import { pickMediaRange } from "@twick/video-editor";
+import { contentTypeOf, insertHintFor, pickMediaRange } from "@twick/video-editor";
 import type { MediaItem, MediaRangePick } from "@twick/video-editor";
 
 /**
@@ -15,6 +15,10 @@ import type { MediaItem, MediaRangePick } from "@twick/video-editor";
  * copy will not load) is logged, toasted and cleaned up there (its `failAdd`), and this still
  * returns "added". The event fires once either way.
  *
+ * Insert a clip into the video: the picker is offered insert (the `mode` hint) while the host's
+ * switch is on and the raw file can be inserted; the pick, an insert one included, goes to `add`
+ * with the proxied url, and the panel builds the insert from that url (never the raw one).
+ *
  * Exported FOR TESTING too: the app suite runs it against the shipped dist
  * (tests/unit/media-range-add-paths-dist.test.tsx).
  */
@@ -27,7 +31,10 @@ export async function addPublicVideo(
   }
 ): Promise<"added" | "cancelled" | "failed"> {
   // No name: a provider's title is not the file's name.
-  const pick = await pickMediaRange({ url: item.url });
+  const pick = await pickMediaRange({
+    url: item.url,
+    mode: insertHintFor({ url: item.url, contentType: contentTypeOf(item) }),
+  });
   if (pick.kind === "cancel") return "cancelled";
 
   deps.onProxyStart?.();

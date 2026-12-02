@@ -1,5 +1,6 @@
 import { useLivePlayerContext } from "@twick/live-player";
 import {
+  isInsertedClip,
   TIMELINE_ELEMENT_TYPE,
   Track,
   TRACK_TYPES,
@@ -10,6 +11,7 @@ import {
 } from "@twick/timeline";
 import { useEffect, useRef } from "react";
 import { placeKeepingLength } from "../helpers/media-range";
+import { insertClipElement, playheadTimeSec } from "../helpers/insert-clip";
 import { isMainVideoTrack } from "../helpers/editor.utils";
 
 /**
@@ -128,6 +130,15 @@ export const useEditorManager = () => {
    * ```
    */
   const addElement = async (element: TrackElement) => {
+    // Insert a clip into the video: an element flagged as an insert (the media panel built it from
+    // an insert pick, buildInsertedClipElement) goes INTO the main track at the playhead, never onto
+    // a layer. Decided before anything below moves or clamps it (the clamp would cut its length).
+    // insertClipElement announces every refusal or failure and never rejects.
+    if (isInsertedClip(element)) {
+      const outcome = await insertClipElement(editor, element, playheadTimeSec(getCurrentTime));
+      if (outcome.inserted) setSelectedItem(outcome.element);
+      return;
+    }
     const currentTime = getCurrentTime();
     // Move to the playhead KEEPING a preset length (a picked B-roll range, a shape's 5 s). A bare
     // setStart left the preset end where it was, so the clip came out shorter or inverted.

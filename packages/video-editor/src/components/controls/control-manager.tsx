@@ -13,6 +13,7 @@ import {
   playheadCutMessage,
 } from "../../helpers/playhead-cut";
 import { setCutPreview } from "../../helpers/cut-preview";
+import { playheadTimeSec } from "../../helpers/insert-clip";
 
 const ControlManager = ({
   trackZoom,
@@ -68,12 +69,8 @@ const ControlManager = ({
   // no trailing update, so after quick frame steps the context can sit a frame behind the picture
   // and the cut would land a frame early. The buttons' enabled state below keeps the context time:
   // it only decides how a button looks, and the press re-decides at the press's own time.
-  const pressTime = (): number => {
-    const controller = (globalThis as { __webcodecs_controller?: { getCurrentTimeSec?: () => number } })
-      .__webcodecs_controller;
-    const t = typeof controller?.getCurrentTimeSec === "function" ? controller.getCurrentTimeSec() : undefined;
-    return typeof t === "number" && Number.isFinite(t) ? t : getCurrentTime();
-  };
+  // (playheadTimeSec is shared with inserting a clip at the playhead, so both read one playhead.)
+  const pressTime = (): number => playheadTimeSec(getCurrentTime);
   // The red timeline preview (Ben, 2026-11-02): which delete button the pointer is over, and which
   // has keyboard focus, tracked apart. A Q or W press (key or button) clears both: the cut consumed
   // the preview, and it comes back only on a new hover or focus.

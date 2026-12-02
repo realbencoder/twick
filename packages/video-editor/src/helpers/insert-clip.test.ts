@@ -1,0 +1,588 @@
+/**
+ * Insert a clip into the video, Task B3: an insert pick builds a flagged VideoElement, probes it and
+ * ripples it into the main track at the playhead (rippleInsertAt), one undo entry. These run the
+ * real builder and the real engine (the timeline DIST); only the browser probe is stubbed.
+ *
+ * Binding notes covered here: only MP4, MOV or WebM is ever offered or inserted (content type,
+ * else the url's extension); an insert's src is the stored media url a layer gets, never blob: or a
+ * signed link; props.fileDuration is set from the probe on every insert. With the switch off every
+ * layer add builds exactly the element it built before.
+ *
+ * Run (the fork has no vitest of its own; the app checkout's binary is used):
+ *   nice /Users/benjaminmoore/Downloads/createsocial/node_modules/.bin/vitest run \
+ *     --root ~/Downloads/twick-insert-clip/packages/video-editor/src/helpers insert-clip
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  CaptionElement,
+  ElementSerializer,
+  INSERTED_CLIP_KEY,
+  TimelineEditor,
+  Track,
+  TrackElement,
+  VideoElement,
+  isInsertedClip,
+} from "@twick/timeline";
+import {
+  INSERT_CLIP_ENABLED_FLAG,
+  PICK_MEDIA_RANGE_BRIDGE,
+  applyMediaRange,
+  pickMediaRange,
+  rangeOfPick,
+  type PickedMediaRange,
+} from "./media-range";
+import {
+  INSERT_CLIP_REFUSED_EVENT,
+  addInsertedClip,
+  buildInsertedClipElement,
+  clampInsertVolume,
+  contentTypeOf,
+  insertClipElement,
+  insertClipMessage,
+  insertHintFor,
+  isInsertableFormat,
+  isStoredMediaUrl,
+  playheadTimeSec,
+} from "./insert-clip";
+import { addDroppedUpload, createElementFromDrop } from "../hooks/use-timeline-drop";
+
+const CANVAS = { width: 1080, height: 1920 };
+const REC_SRC = "https://cdn.example.com/media/org-1/recording.mp4";
+const CLIP = "https://cdn.example.com/media/org-1/0193abcd_clip.mp4";
+const FILE_SECONDS = 12;
+
+type W = EventTarget & Record<string, unknown>;
+let win: W;
+let events: Array<{ type: string; detail?: unknown }>;
+let probeSeconds: number;
+let probeFails: boolean;
+
+beforeEach(() => {
+  win = new EventTarget() as W;
+  events = [];
+  for (const type of ["twick-media-add-failed", INSERT_CLIP_REFUSED_EVENT]) {
+    win.addEventListener(type, (e) => events.push({ type, detail: (e as CustomEvent).detail }));
+  }
+  vi.stubGlobal("window", win);
+  probeSeconds = FILE_SECONDS;
+  probeFails = false;
+  // The browser probe (getVideoMeta needs a <video>). Mirrors updateVideoMeta: it sets the length,
+  // and with updateFrame (the default) it overwrites frame.size with the contain-fit size, so a
+  // builder that let the probe touch the frame would fail the full-canvas checks below.
+  vi.spyOn(VideoElement.prototype, "updateVideoMeta").mockImplementation(async function (
+    this: VideoElement,
+    updateFrame: boolean = true
+  ) {
+    if (probeFails) throw new Error("the file did not load");
+    if (updateFrame) this.setFrame({ ...(this.getFrame() ?? {}), size: [607.5, 1080] });
+    this.setMediaDuration(probeSeconds);
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const enableInsert = () => {
+  win[INSERT_CLIP_ENABLED_FLAG] = true;
+};
+
+const refusals = () =>
+  events.filter((e) => e.type === INSERT_CLIP_REFUSED_EVENT).map((e) => (e.detail as { reason: string }).reason);
+const failures = () => events.filter((e) => e.type === "twick-media-add-failed").length;
+
+const insertPick = (over: Partial<PickedMediaRange> = {}): PickedMediaRange => ({
+  inSec: 2,
+  outSec: 5,
+  mode: "insert",
+  fit: "fill",
+  volume: 0.6,
+  ...over,
+});
+
+/** The element's saved form without its random id. */
+const json = (el: TrackElement) => {
+  const j = el.accept(new ElementSerializer()) as Record<string, unknown>;
+  delete j.id;
+  return j;
+};
+
+describe("which files can be inserted", () => {
+  it("the content type decides when it names a video type", () => {
+    expect(isInsertableFormat("https://x/a", "video/mp4")).toBe(true);
+    expect(isInsertableFormat("https://x/a", "video/quicktime")).toBe(true);
+    expect(isInsertableFormat("https://x/a", "video/webm")).toBe(true);
+    expect(isInsertableFormat("https://x/a", "VIDEO/MP4; codecs=avc1")).toBe(true);
+    // A specific type that is not one of the three wins over a hopeful extension.
+    expect(isInsertableFormat("https://x/a.mp4", "video/x-matroska")).toBe(false);
+    expect(isInsertableFormat("https://x/a.mov", "video/x-msvideo")).toBe(false);
+  });
+
+  it("no content type (or a vague one) falls back to the url's extension", () => {
+    for (const ct of [undefined, "", "video/*", "application/octet-stream"]) {
+      expect(isInsertableFormat("https://cdn/x/clip.mp4", ct)).toBe(true);
+      expect(isInsertableFormat("https://cdn/x/IMG_0001.MOV", ct)).toBe(true);
+      expect(isInsertableFormat("https://cdn/x/screen.webm?v=2#t=1", ct)).toBe(true);
+      expect(isInsertableFormat("https://cdn/x/clip.mkv", ct)).toBe(false);
+      expect(isInsertableFormat("https://cdn/x/clip.avi", ct)).toBe(false);
+      expect(isInsertableFormat("https://cdn/x/clip.m4v", ct)).toBe(false);
+      expect(isInsertableFormat("https://cdn/x/clip", ct)).toBe(false);
+      expect(isInsertableFormat("https://cdn/x.mp4/clip", ct)).toBe(false);
+      expect(isInsertableFormat("blob:https://app/1234-5678", ct)).toBe(false);
+    }
+  });
+
+  it("only a stored https/http url counts: never blob:, data: or a signed link", () => {
+    expect(isStoredMediaUrl(CLIP)).toBe(true);
+    expect(isStoredMediaUrl("http://localhost:3000/media/org-1/a.mp4")).toBe(true);
+    expect(isStoredMediaUrl("blob:https://app.example.com/0f1e2d3c")).toBe(false);
+    expect(isStoredMediaUrl("data:video/mp4;base64,AAAA")).toBe(false);
+    expect(isStoredMediaUrl("file:///Users/me/clip.mp4")).toBe(false);
+    expect(
+      isStoredMediaUrl("https://bucket.s3.amazonaws.com/media/org-1/a.mp4?X-Amz-Algorithm=AWS4&X-Amz-Signature=abc")
+    ).toBe(false);
+    expect(isStoredMediaUrl("https://bucket.s3.amazonaws.com/a.mp4?x-amz-credential=k")).toBe(false);
+    expect(isStoredMediaUrl("not a url")).toBe(false);
+  });
+
+  it("contentTypeOf reads a MIME type from the item's metadata only", () => {
+    expect(contentTypeOf({ metadata: { type: "video/mp4" } })).toBe("video/mp4");
+    expect(contentTypeOf({ metadata: { contentType: "video/webm" } })).toBe("video/webm");
+    expect(contentTypeOf({ metadata: { mimeType: "video/quicktime" } })).toBe("video/quicktime");
+    expect(contentTypeOf({ metadata: { name: "a.mp4", source: "library" } })).toBeUndefined();
+    expect(contentTypeOf({ metadata: { type: "video" } })).toBeUndefined();
+    expect(contentTypeOf({})).toBeUndefined();
+  });
+});
+
+describe("the hint (insert is offered)", () => {
+  it("never with the switch off", () => {
+    expect(insertHintFor({ url: CLIP })).toBeUndefined();
+    expect(insertHintFor({ url: CLIP }, "insert")).toBeUndefined();
+    win[INSERT_CLIP_ENABLED_FLAG] = "true";
+    expect(insertHintFor({ url: CLIP })).toBeUndefined();
+  });
+
+  it("switch on: an MP4/MOV/WebM stored file gets the hint; anything else gets none", () => {
+    enableInsert();
+    expect(insertHintFor({ url: CLIP })).toBe("layer");
+    expect(insertHintFor({ url: CLIP }, "insert")).toBe("insert");
+    expect(insertHintFor({ url: "https://cdn/x/noext", contentType: "video/mp4" })).toBe("layer");
+    expect(insertHintFor({ url: "https://cdn/x/clip.mkv" })).toBeUndefined();
+    expect(insertHintFor({ url: CLIP, contentType: "video/x-matroska" })).toBeUndefined();
+    expect(insertHintFor({ url: "blob:https://app/abc", contentType: "video/mp4" })).toBeUndefined();
+    expect(insertHintFor({ url: `${CLIP}?X-Amz-Signature=abc` })).toBeUndefined();
+  });
+});
+
+describe("buildInsertedClipElement", () => {
+  it("builds a flagged, full-canvas element for the picked part with the fit and the volume", () => {
+    enableInsert();
+    const el = buildInsertedClipElement({ url: CLIP }, insertPick(), CANVAS)!;
+    expect(el).toBeInstanceOf(VideoElement);
+    expect(isInsertedClip(el)).toBe(true);
+    expect(el.getProps()).toStrictEqual({
+      src: CLIP,
+      playbackRate: 1,
+      time: 2,
+      mediaFilter: "none",
+      volume: 0.6,
+      [INSERTED_CLIP_KEY]: true,
+      fit: "fill",
+    });
+    expect(el.getStart()).toBe(0);
+    expect(el.getEnd()).toBe(3);
+    expect(el.getFrame()).toStrictEqual({ x: 0, y: 0, size: [1080, 1920] });
+    expect(events).toEqual([]);
+  });
+
+  it("the volume is clamped into [0, 1]; missing or not a number is 1", () => {
+    enableInsert();
+    const vol = (volume: unknown) =>
+      buildInsertedClipElement({ url: CLIP }, insertPick({ volume: volume as number }), CANVAS)!.getVolume();
+    expect(vol(1.7)).toBe(1);
+    expect(vol(-0.2)).toBe(0);
+    expect(vol(0.42)).toBe(0.42);
+    expect(vol(0)).toBe(0);
+    expect(vol(undefined)).toBe(1);
+    expect(vol(Number.NaN)).toBe(1);
+    expect(vol(Number.POSITIVE_INFINITY)).toBe(1);
+    expect(vol("0.5")).toBe(1);
+    expect(clampInsertVolume(0.25)).toBe(0.25);
+  });
+
+  it("a file that is not MP4, MOV or WebM is refused with a logged reason, and nothing is built", () => {
+    enableInsert();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(buildInsertedClipElement({ url: "https://cdn/x/clip.mkv" }, insertPick(), CANVAS)).toBeNull();
+    expect(buildInsertedClipElement({ url: CLIP, contentType: "video/x-msvideo" }, insertPick(), CANVAS)).toBeNull();
+    expect(refusals()).toEqual(["format", "format"]);
+    expect(warn).toHaveBeenCalledTimes(2);
+    const detail = events[0].detail as { reason: string; message: string };
+    expect(detail.message).toBe(insertClipMessage("format"));
+    expect(detail.message).toMatch(/MP4, MOV or WebM/);
+    expect(failures()).toBe(0);
+  });
+
+  it("a blob: or signed src is refused with a plain message, never stored", () => {
+    enableInsert();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(
+      buildInsertedClipElement({ url: "blob:https://app.example.com/0f1e", contentType: "video/mp4" }, insertPick(), CANVAS)
+    ).toBeNull();
+    expect(buildInsertedClipElement({ url: `${CLIP}?X-Amz-Signature=abc` }, insertPick(), CANVAS)).toBeNull();
+    expect(refusals()).toEqual(["not-in-library", "not-in-library"]);
+    expect((events[0].detail as { message: string }).message).toBe(insertClipMessage("not-in-library"));
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it("switch off: nothing is built (refused as disabled)", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(buildInsertedClipElement({ url: CLIP }, insertPick(), CANVAS)).toBeNull();
+    expect(refusals()).toEqual(["disabled"]);
+  });
+
+  it("a pick that is not an insert with a real fit is a loud failure", () => {
+    enableInsert();
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(buildInsertedClipElement({ url: CLIP }, insertPick({ fit: undefined }), CANVAS)).toBeNull();
+    expect(buildInsertedClipElement({ url: CLIP }, insertPick({ mode: "layer" }), CANVAS)).toBeNull();
+    expect(failures()).toBe(2);
+    expect(err).toHaveBeenCalledTimes(2);
+    expect(refusals()).toEqual([]);
+  });
+
+  it("every user-facing message is plain: no em dash, no 'AI'", () => {
+    for (const reason of ["format", "not-in-library", "main-locked", "no-main-track", "too-short", "disabled"] as const) {
+      const m = insertClipMessage(reason);
+      expect(m.length).toBeGreaterThan(10);
+      expect(m).not.toMatch(/—|–|\bAI\b/);
+    }
+  });
+});
+
+// ---- the engine half: probe, fileDuration, rippleInsertAt ----
+
+class TestEditor extends TimelineEditor {
+  seed(tracks: Track[]): void {
+    this.setTimelineData({ tracks, updatePlayerData: false });
+  }
+}
+
+function makeEditor(contextId: string) {
+  const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
+  const history = { snapshots: 0 };
+  const ctx = {
+    contextId,
+    setTotalDuration: () => {},
+    setPresent: (_data: unknown) => {
+      history.snapshots++;
+      clone(_data);
+    },
+    handleUndo: () => null,
+    handleRedo: () => null,
+    handleResetHistory: () => {},
+    updateChangeLog: () => {},
+  };
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return { editor: new TestEditor(ctx as any), history };
+}
+
+function video(src: string, s: number, e: number, time: number): VideoElement {
+  const el = new VideoElement(src, CANVAS);
+  el.setStart(s);
+  el.setEnd(e);
+  el.setStartAt(time);
+  return el;
+}
+
+function track(name: string, type: string, els: TrackElement[]): Track {
+  const t = new Track(name, type);
+  const friend = t.createFriend();
+  for (const el of els) friend.addElement(el, true);
+  return t;
+}
+
+const r = (n: number) => Math.round(n * 1000) / 1000;
+const mainOf = (editor: TimelineEditor) =>
+  editor.getTimelineData()!.tracks.find((t) => t.getName() === "Video")!;
+const media = (editor: TimelineEditor, name: string) =>
+  editor
+    .getTimelineData()!
+    .tracks.find((t) => t.getName() === name)!
+    .getElements()
+    .map((el) => [r(el.getStart()), r(el.getEnd()), r((el.getProps()?.time ?? 0) as number)]);
+const snapshot = (editor: TimelineEditor) =>
+  JSON.parse(JSON.stringify(editor.getTimelineData()!.tracks.map((t) => t.serialize())));
+
+function seeded(contextId: string, opts: { mainLocked?: boolean; noMain?: boolean } = {}) {
+  const made = makeEditor(contextId);
+  const cap = new CaptionElement("one two three four", 3, 5);
+  const main = track("Video", "video", [video(REC_SRC, 0, 10, 0)]);
+  if (opts.mainLocked) main.setProps({ ...main.getProps(), locked: true });
+  made.editor.seed([
+    track("Subtitles", "caption", [cap]),
+    track("Overlay", "video", [video("https://cdn.example.com/media/org-1/broll.mp4", 3, 7, 1)]),
+    ...(opts.noMain ? [] : [main]),
+  ]);
+  made.history.snapshots = 0;
+  return made;
+}
+
+describe("addInsertedClip: probe, fileDuration, rippleInsertAt at the playhead", () => {
+  it("inserts the picked part at the time given, with fileDuration from the probe, in ONE undo entry", async () => {
+    enableInsert();
+    const { editor, history } = seeded("b3-insert-1");
+    const outcome = await addInsertedClip(editor, { url: CLIP }, insertPick(), CANVAS, 4);
+    expect(outcome.inserted).toBe(true);
+    if (!outcome.inserted) return;
+    expect(outcome.at).toBe(4);
+    expect(media(editor, "Video")).toEqual([
+      [0, 4, 0],
+      [4, 7, 2],
+      [7, 13, 4],
+    ]);
+    // Every other track rippled later by the clip's length.
+    expect(media(editor, "Overlay")).toEqual([
+      [3, 4, 1],
+      [7, 10, 2],
+    ]);
+    const placed = mainOf(editor).getElements()[1] as VideoElement;
+    expect(placed).toBe(outcome.element);
+    expect(isInsertedClip(placed)).toBe(true);
+    expect(placed.getProps()).toMatchObject({
+      src: CLIP,
+      [INSERTED_CLIP_KEY]: true,
+      fit: "fill",
+      volume: 0.6,
+      time: 2,
+      fileDuration: FILE_SECONDS,
+    });
+    // The probe never resized it: an insert fills the canvas and props.fit says how.
+    expect(placed.getFrame()).toStrictEqual({ x: 0, y: 0, size: [1080, 1920] });
+    expect(history.snapshots).toBe(1);
+    expect(events).toEqual([]);
+  });
+
+  it("fileDuration is saved in props, so it survives a save and reload", async () => {
+    enableInsert();
+    const { editor } = seeded("b3-insert-reload");
+    await addInsertedClip(editor, { url: CLIP }, insertPick(), CANVAS, 4);
+    const saved = snapshot(editor).find((t: { name: string }) => t.name === "Video");
+    expect(saved.elements[1].props.fileDuration).toBe(FILE_SECONDS);
+    expect(saved.elements[1].props[INSERTED_CLIP_KEY]).toBe(true);
+  });
+
+  it("a picked part running past the file is cut to the file, as a layer is", async () => {
+    enableInsert();
+    probeSeconds = 4;
+    const { editor } = seeded("b3-insert-cut");
+    const outcome = await addInsertedClip(editor, { url: CLIP }, insertPick({ inSec: 2, outSec: 7 }), CANVAS, 4);
+    expect(outcome.inserted).toBe(true);
+    expect(media(editor, "Video")).toEqual([
+      [0, 4, 0],
+      [4, 6, 2],
+      [6, 12, 4],
+    ]);
+  });
+
+  it("an unknown file length (a probe answering Infinity) still inserts, with no fileDuration", async () => {
+    enableInsert();
+    probeSeconds = Number.POSITIVE_INFINITY;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { editor } = seeded("b3-insert-inf");
+    const outcome = await addInsertedClip(editor, { url: CLIP }, insertPick(), CANVAS, 4);
+    expect(outcome.inserted).toBe(true);
+    const placed = mainOf(editor).getElements()[1];
+    expect(placed.getProps()?.fileDuration).toBeUndefined();
+    expect(placed.getEnd() - placed.getStart()).toBeCloseTo(3, 6);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("a locked video track is refused with words; nothing changes and no undo entry is written", async () => {
+    enableInsert();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { editor, history } = seeded("b3-insert-locked", { mainLocked: true });
+    const before = snapshot(editor);
+    const outcome = await addInsertedClip(editor, { url: CLIP }, insertPick(), CANVAS, 4);
+    expect(outcome.inserted).toBe(false);
+    expect(refusals()).toEqual(["main-locked"]);
+    expect(snapshot(editor)).toEqual(before);
+    expect(history.snapshots).toBe(0);
+    expect(warn).toHaveBeenCalled();
+    // Refused before the probe: no file is fetched for an insert that cannot land.
+    expect(VideoElement.prototype.updateVideoMeta).not.toHaveBeenCalled();
+  });
+
+  it("the video track locked while the clip loads: refused with words (read again after the probe)", async () => {
+    enableInsert();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { editor, history } = seeded("b3-insert-locked-late");
+    const probe = VideoElement.prototype.updateVideoMeta as unknown as ReturnType<typeof vi.fn>;
+    const realProbe = probe.getMockImplementation()!;
+    probe.mockImplementation(async function (this: VideoElement, updateFrame?: boolean) {
+      const main = mainOf(editor);
+      main.setProps({ ...main.getProps(), locked: true });
+      return realProbe.call(this, updateFrame);
+    });
+    const outcome = await addInsertedClip(editor, { url: CLIP }, insertPick(), CANVAS, 4);
+    expect(outcome.inserted).toBe(false);
+    expect(refusals()).toEqual(["main-locked"]);
+    expect(failures()).toBe(0);
+    expect(err).not.toHaveBeenCalled();
+    expect(history.snapshots).toBe(0);
+  });
+
+  it("no video track is refused with words", async () => {
+    enableInsert();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { editor, history } = seeded("b3-insert-nomain", { noMain: true });
+    const outcome = await addInsertedClip(editor, { url: CLIP }, insertPick(), CANVAS, 4);
+    expect(outcome.inserted).toBe(false);
+    expect(refusals()).toEqual(["no-main-track"]);
+    expect(history.snapshots).toBe(0);
+  });
+
+  it("a file that fails to load is a loud failure; nothing changes", async () => {
+    enableInsert();
+    probeFails = true;
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { editor, history } = seeded("b3-insert-probe-fail");
+    const before = snapshot(editor);
+    const outcome = await addInsertedClip(editor, { url: CLIP }, insertPick(), CANVAS, 4);
+    expect(outcome.inserted).toBe(false);
+    expect(failures()).toBe(1);
+    expect(err).toHaveBeenCalled();
+    expect(snapshot(editor)).toEqual(before);
+    expect(history.snapshots).toBe(0);
+  });
+
+  it("less than one frame of the file left after the in-point is refused as too short", async () => {
+    enableInsert();
+    probeSeconds = 2.01;
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { editor, history } = seeded("b3-insert-short");
+    const outcome = await addInsertedClip(editor, { url: CLIP }, insertPick({ inSec: 2, outSec: 5 }), CANVAS, 4);
+    expect(outcome.inserted).toBe(false);
+    expect(refusals()).toEqual(["too-short"]);
+    expect(history.snapshots).toBe(0);
+  });
+
+  it("the switch turned off before the insert lands: refused, nothing changes", async () => {
+    enableInsert();
+    const el = buildInsertedClipElement({ url: CLIP }, insertPick(), CANVAS)!;
+    win[INSERT_CLIP_ENABLED_FLAG] = false;
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { editor, history } = seeded("b3-insert-off");
+    const outcome = await insertClipElement(editor, el, 4);
+    expect(outcome.inserted).toBe(false);
+    expect(refusals()).toEqual(["disabled"]);
+    expect(history.snapshots).toBe(0);
+  });
+
+  it("insertClipElement refuses an element that is not flagged as an insert (loud)", async () => {
+    enableInsert();
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { editor, history } = seeded("b3-insert-unflagged");
+    const outcome = await insertClipElement(editor, video(CLIP, 0, 3, 2), 4);
+    expect(outcome.inserted).toBe(false);
+    expect(failures()).toBe(1);
+    expect(err).toHaveBeenCalled();
+    expect(history.snapshots).toBe(0);
+    expect(VideoElement.prototype.updateVideoMeta).not.toHaveBeenCalled();
+  });
+
+  it("an engine that throws is a loud failure, never a rejection", async () => {
+    enableInsert();
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { editor, history } = seeded("b3-insert-throws");
+    vi.spyOn(editor, "rippleInsertAt").mockImplementation(() => {
+      throw new Error("engine broke");
+    });
+    const outcome = await addInsertedClip(editor, { url: CLIP }, insertPick(), CANVAS, 4);
+    expect(outcome.inserted).toBe(false);
+    expect(failures()).toBe(1);
+    expect(err).toHaveBeenCalled();
+    expect(history.snapshots).toBe(0);
+  });
+});
+
+describe("playheadTimeSec: the playhead split-at-playhead reads", () => {
+  it("prefers the host player controller's time, else the context's", () => {
+    expect(playheadTimeSec(() => 3)).toBe(3);
+    vi.stubGlobal("__webcodecs_controller", { getCurrentTimeSec: () => 7.25 });
+    expect(playheadTimeSec(() => 3)).toBe(7.25);
+    vi.stubGlobal("__webcodecs_controller", { getCurrentTimeSec: () => Number.NaN });
+    expect(playheadTimeSec(() => 3)).toBe(3);
+    vi.stubGlobal("__webcodecs_controller", {});
+    expect(playheadTimeSec(() => 3)).toBe(3);
+  });
+});
+
+describe("addDroppedUpload (OS file drops) carries the hint and the insert pick", () => {
+  it("with a hint, the picker gets it and add() gets the whole insert pick", async () => {
+    enableInsert();
+    const bridge = vi.fn(async () => ({ inSec: 1, outSec: 4, mode: "insert", fit: "blur", volume: 0.3 }));
+    win[PICK_MEDIA_RANGE_BRIDGE] = bridge;
+    const adds: unknown[] = [];
+    await addDroppedUpload(
+      { type: "video", url: CLIP, name: "clip.mp4" },
+      async (range) => {
+        adds.push(range);
+      },
+      "layer"
+    );
+    expect(bridge.mock.calls[0]).toEqual([{ url: CLIP, name: "clip.mp4", mode: "layer" }]);
+    expect(adds).toStrictEqual([{ inSec: 1, outSec: 4, mode: "insert", fit: "blur", volume: 0.3 }]);
+  });
+
+  it("without a hint (switch off, or a path that does not offer insert) the request is today's and an insert answer adds nothing", async () => {
+    const bridge = vi.fn(async () => ({ inSec: 1, outSec: 4, mode: "insert", fit: "blur" }));
+    win[PICK_MEDIA_RANGE_BRIDGE] = bridge;
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const adds: unknown[] = [];
+    await addDroppedUpload({ type: "video", url: CLIP, name: "clip.mp4" }, async (range) => {
+      adds.push(range);
+    });
+    expect(bridge.mock.calls[0]).toEqual([{ url: CLIP, name: "clip.mp4" }]);
+    expect(adds).toEqual([]);
+    expect(err).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("switch off: a layer add builds exactly today's element", () => {
+  /** Today's two builders, verbatim: the drop paths' createElementFromDrop and the panel's addNewElement. */
+  const todayDrop = (url: string, range?: { inSec: number; outSec: number }) => {
+    const el = new VideoElement(url, CANVAS);
+    el.setVolume(0);
+    if (range) applyMediaRange(el, range);
+    return el;
+  };
+  const todayPanel = (url: string, range?: { inSec: number; outSec: number }) => {
+    const el = new VideoElement(url, CANVAS);
+    el.setProps({ ...el.getProps(), volume: 0 });
+    if (range) applyMediaRange(el, range);
+    return el;
+  };
+
+  it("a picked part and a whole clip, deep-equal to before", async () => {
+    win[PICK_MEDIA_RANGE_BRIDGE] = vi.fn(async () => ({ inSec: 2, outSec: 7 }));
+    const pick = await pickMediaRange({ url: CLIP, mode: insertHintFor({ url: CLIP }) });
+    const range = rangeOfPick(pick);
+    expect(json(createElementFromDrop("video", CLIP, CANVAS, range))).toStrictEqual(json(todayDrop(CLIP, { inSec: 2, outSec: 7 })));
+    expect(json(createElementFromDrop("video", CLIP, CANVAS, range))).toStrictEqual(json(todayPanel(CLIP, { inSec: 2, outSec: 7 })));
+    expect(json(createElementFromDrop("video", CLIP, CANVAS, undefined))).toStrictEqual(json(todayDrop(CLIP)));
+    expect(events).toEqual([]);
+  });
+
+  it("switch on, a Play on top pick (mode layer) is still today's element", async () => {
+    enableInsert();
+    win[PICK_MEDIA_RANGE_BRIDGE] = vi.fn(async () => ({ inSec: 2, outSec: 7, mode: "layer" }));
+    const pick = await pickMediaRange({ url: CLIP, mode: insertHintFor({ url: CLIP }) });
+    expect(json(createElementFromDrop("video", CLIP, CANVAS, rangeOfPick(pick)))).toStrictEqual(
+      json(todayDrop(CLIP, { inSec: 2, outSec: 7 }))
+    );
+  });
+});

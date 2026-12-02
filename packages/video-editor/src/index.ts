@@ -180,6 +180,33 @@ export type { PickedMediaRange } from "./helpers/media-range";
 // executes them against the shipped dist (tests/unit/media-range-add-paths-dist.test.tsx).
 export { pickMediaRange, PICK_MEDIA_RANGE_BRIDGE } from "./helpers/media-range";
 export type { PickMediaRangeItem, MediaRangePick } from "./helpers/media-range";
+// Insert a clip into the video: the picker's mode hint and the insert pick (mode, fit, volume), the
+// host's switch (window.__twick_insert_clip_enabled), and the one builder and insert every add path
+// uses (the studio's media panel builds through these exports). Exported FOR TESTING too: the app
+// suite executes them against the shipped dist.
+export {
+  rangeOfPick,
+  isPickedRange,
+  isInsertPick,
+  isInsertFit,
+  isInsertClipEnabled,
+  INSERT_CLIP_ENABLED_FLAG,
+} from "./helpers/media-range";
+export type { MediaAddMode, InsertFit, InsertPick } from "./helpers/media-range";
+export {
+  buildInsertedClipElement,
+  insertClipElement,
+  addInsertedClip,
+  insertHintFor,
+  contentTypeOf,
+  isInsertableFormat,
+  isStoredMediaUrl,
+  clampInsertVolume,
+  insertClipMessage,
+  playheadTimeSec,
+  INSERT_CLIP_REFUSED_EVENT,
+} from "./helpers/insert-clip";
+export type { InsertClipRefusal, InsertClipSource, InsertClipOutcome } from "./helpers/insert-clip";
 export {
   useTimelineDrop,
   dropMediaOnTimeline,

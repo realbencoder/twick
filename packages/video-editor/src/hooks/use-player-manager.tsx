@@ -13,7 +13,8 @@ import {
 import { useLivePlayerContext } from "@twick/live-player";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createElementFromDrop } from "./use-timeline-drop";
-import { placeKeepingLength } from "../helpers/media-range";
+import { isInsertPick, placeKeepingLength } from "../helpers/media-range";
+import { addInsertedClip, playheadTimeSec } from "../helpers/insert-clip";
 import type { CanvasDropPayload } from "./use-canvas-drop";
 import type { CanvasConfig } from "../helpers/types";
 
@@ -172,7 +173,22 @@ export const usePlayerManager = ({
 
   const handleDropOnCanvas = useCallback(
     async (payload: CanvasDropPayload) => {
-      const { type, url, canvasX, canvasY, range } = payload;
+      const { type, url, canvasX, canvasY, range, contentType } = payload;
+      // Insert a clip into the video: an insert pick goes INTO the main track at the playhead (the
+      // one shared insert, helpers/insert-clip.ts), never onto a layer. It announces its own
+      // refusal or failure and never rejects; the playhead is the one split at the playhead reads.
+      if (type === "video" && isInsertPick(range)) {
+        const insertTime = playheadTimeSec(getCurrentTime);
+        const outcome = await addInsertedClip(editor, { url, contentType }, range, videoResolution, insertTime);
+        if (outcome.inserted) {
+          setSelectedItem(outcome.element);
+          currentChangeLog.current = currentChangeLog.current + 1;
+          editor.refresh();
+          setSeekTime(insertTime);
+          updateCanvasRef.current(insertTime, true);
+        }
+        return;
+      }
       // A picked range starts at its in-point and keeps its length at the playhead.
       const element = createElementFromDrop(type, url, videoResolution, range);
       const currentTime = getCurrentTime();

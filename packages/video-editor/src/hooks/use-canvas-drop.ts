@@ -1,7 +1,8 @@
 import { useCallback } from "react";
 import { getAssetTypeFromFile, DroppableAssetType } from "../helpers/asset-type";
 import { TIMELINE_DROP_MEDIA_TYPE } from "../helpers/constants";
-import { pickMediaRange, rangeOfPick, type PickedMediaRange } from "../helpers/media-range";
+import { isInsertPick, pickMediaRange, rangeOfPick, type PickedMediaRange } from "../helpers/media-range";
+import { insertHintFor } from "../helpers/insert-clip";
 import {
   addDroppedUpload,
   parsePanelDrop,
@@ -14,8 +15,14 @@ export interface CanvasDropPayload {
   url: string;
   canvasX?: number;
   canvasY?: number;
-  /** The part of a video the creator picked, in source seconds; absent = the whole clip. */
+  /**
+   * The part of a video the creator picked, in source seconds; absent = the whole clip. An insert
+   * pick (isInsertPick) carries its mode, fit and volume: the clip goes into the video at the
+   * playhead instead of onto a layer (handleDropOnCanvas).
+   */
   range?: PickedMediaRange;
+  /** An OS file's MIME type, sent with an insert pick only (the insert's format check reads it). */
+  contentType?: string;
 }
 
 /**
@@ -67,10 +74,11 @@ export function useCanvasDrop({
         const data = parsePanelDrop(panelPayload);
         if (!data) return;
         // A video asks the host which part to add, on the RAW url, before any proxy (a cancel
-        // costs no proxy call). The drag payload's name is made up, so the picker gets none.
+        // costs no proxy call). The drag payload's name is made up, so the picker gets none. The
+        // canvas lands at the playhead, so it offers insert (the hint; none with the switch off).
         let range: PickedMediaRange | undefined;
         if (data.type === "video") {
-          const pick = await pickMediaRange({ url: data.url });
+          const pick = await pickMediaRange({ url: data.url, mode: insertHintFor({ url: data.url }) });
           if (pick.kind === "cancel") return;
           range = rangeOfPick(pick);
         }
@@ -97,8 +105,20 @@ export function useCanvasDrop({
         // in-session and on restore (audit persistence trace).
         const uploadedUrl = await uploadDroppedFile(file);
         if (!uploadedUrl) return;
-        await addDroppedUpload({ type: detectedType, url: uploadedUrl, name: file.name }, (range) =>
-          onDrop({ type: detectedType, url: uploadedUrl, canvasX, canvasY, range })
+        const hint =
+          detectedType === "video" ? insertHintFor({ url: uploadedUrl, contentType: file.type }) : undefined;
+        await addDroppedUpload(
+          { type: detectedType, url: uploadedUrl, name: file.name },
+          (range) =>
+            onDrop({
+              type: detectedType,
+              url: uploadedUrl,
+              canvasX,
+              canvasY,
+              range,
+              ...(isInsertPick(range) ? { contentType: file.type } : {}),
+            }),
+          hint
         );
         return;
       }

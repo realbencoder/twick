@@ -5,7 +5,14 @@ import {
   ImageElement,
   Size,
 } from "@twick/timeline";
-import { applyMediaRange, pickMediaRange } from "@twick/video-editor";
+import {
+  applyMediaRange,
+  buildInsertedClipElement,
+  contentTypeOf,
+  insertHintFor,
+  isInsertPick,
+  pickMediaRange,
+} from "@twick/video-editor";
 import type { MediaItem, MediaRangePick, PickedMediaRange } from "@twick/video-editor";
 import { getMediaManager } from "../components/shared";
 import { useMedia } from "../context/media-context";
@@ -86,13 +93,26 @@ export const useMediaPanel = (
    * to add first, with the item's real name, unless the caller already asked (`pick`: the Public
    * path picks on the RAW url before its proxy). A cancel adds nothing and writes no undo entry;
    * no picker (a non-app host) adds the whole clip, as before.
+   *
+   * Insert a clip into the video: the picker is offered insert (the `mode` hint) only while the
+   * host's switch is on and the file can be inserted (insertHintFor). An insert pick builds the
+   * flagged element (buildInsertedClipElement: refused with words for a file that is not MP4, MOV
+   * or WebM, or not stored) and hands it to `addElement`, whose useEditorManager ripples it into
+   * the main track at the playhead. Any other pick is today's layer add, unchanged.
    */
   const addNewElement = async (item: MediaItem, pick?: MediaRangePick) => {
     const config = mediaConfigs[type];
     let range: PickedMediaRange | undefined;
     if (type === "video") {
-      const choice = pick ?? (await pickMediaRange({ url: item.url, name: item.name }));
+      const source = { url: item.url, contentType: contentTypeOf(item) };
+      const choice =
+        pick ?? (await pickMediaRange({ url: item.url, name: item.name, mode: insertHintFor(source) }));
       if (choice.kind === "cancel") return;
+      if (isInsertPick(choice)) {
+        const inserted = buildInsertedClipElement(source, choice, videoResolution);
+        if (inserted) await addElement(inserted);
+        return;
+      }
       if (choice.kind === "range") range = { inSec: choice.inSec, outSec: choice.outSec };
     }
     const element = config.createElement(item.url, videoResolution);
@@ -106,7 +126,8 @@ export const useMediaPanel = (
 
   const handleSelection = async (item: MediaItem, forceAdd?: boolean, pick?: MediaRangePick) => {
     const config = mediaConfigs[type];
-    if (forceAdd) {
+    // An insert pick always adds: it never swaps the selected clip's source.
+    if (forceAdd || isInsertPick(pick)) {
       await addNewElement(item, pick);
     } else {
       if (selectedElement) {
