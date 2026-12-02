@@ -50,10 +50,12 @@ export function deleteTimelineItems(
     const ranges: Array<[number, number]> = [];
     const rest: Array<Track | TrackElement> = [];
     for (const item of items) {
-      if (item instanceof TrackElement) {
+      // The selection's flag only picks the candidates (an id's flag never changes, and a large
+      // selection of subtitles then pays no extra lookup); the range is read from the live element.
+      if (item instanceof TrackElement && isInsertedClip(item)) {
         const track = editor.getTrackById(item.getTrackId());
         const live = track?.getElementById(item.getId()) as TrackElement | undefined;
-        if (live && isInsertedClip(live) && isMainVideoTrack(track)) {
+        if (live && isMainVideoTrack(track)) {
           if (isTrackLocked(track)) keptLocked++;
           else ranges.push([live.getStart(), live.getEnd()]);
           continue;

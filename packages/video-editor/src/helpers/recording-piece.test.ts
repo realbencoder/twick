@@ -8,10 +8,12 @@
  *   nice /Users/benjaminmoore/Downloads/createsocial/node_modules/.bin/vitest run \
  *     --root ~/Downloads/twick-insert-clip/packages/video-editor/src/helpers recording-piece
  */
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ImageElement, INSERTED_CLIP_KEY, TextElement, VideoElement } from "@twick/timeline";
 import {
   INSERTED_CLIP_CLASS,
+  INSERTED_CLIP_FALLBACK_COLOR,
   canLiftForReorder,
   insertedClipLabel,
   isInsertedElement,
@@ -114,5 +116,17 @@ describe("canLiftForReorder: an inserted clip never lifts (the engine refuses to
     expect(canLiftForReorder({ ...base, mainTrackElementCount: 1, element: video(REC) })).toBe(false);
     expect(canLiftForReorder({ ...base, mainTrackElementCount: undefined, element: video(REC) })).toBe(false);
     expect(canLiftForReorder({ ...base, element: new ImageElement("https://cdn/x.png", CANVAS) })).toBe(false);
+  });
+});
+
+describe("the stylesheet and the inline fallback agree", () => {
+  it("timeline.css styles .twick-inserted-clip and gives its variable the fallback colour", () => {
+    const css = readFileSync(new URL("../styles/timeline.css", import.meta.url), "utf8");
+    const rule = css.match(/\.twick-inserted-clip\s*\{([^}]*)\}/);
+    expect(rule, ".twick-inserted-clip rule").not.toBeNull();
+    const value = rule![1].match(/--twick-inserted-clip-bg:\s*([^;]+);/)?.[1].trim();
+    expect(value).toBe(INSERTED_CLIP_FALLBACK_COLOR);
+    // Distinct from the recording's green (the default video colour).
+    expect(INSERTED_CLIP_FALLBACK_COLOR.toLowerCase()).not.toBe("#059669");
   });
 });
