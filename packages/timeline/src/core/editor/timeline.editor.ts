@@ -1,12 +1,16 @@
 import {
+  canSplitElement,
   extractVideoAudio,
   generateShortUuid,
   getTotalDuration,
   MIN_SPLIT_PIECE_SECONDS,
 } from "../../utils/timeline.utils";
+import { isInsertedClip } from "../../utils/inserted-clip";
 import { migrateProject, CURRENT_PROJECT_VERSION } from "../../utils/migrations";
 import { TRACK_TYPES } from "../../utils/constants";
 import { Track } from "../track/track";
+import type { TrackFriend } from "../track/track.friend";
+import type { VideoElement } from "../elements/video.element";
 import {
   timelineContextStore,
   TimelineTrackData,
@@ -1424,6 +1428,271 @@ export class TimelineEditor {
     // Single commit: one undo snapshot, one autosave, one UPDATE_PLAYER_DATA.
     this.setTimelineData({ tracks: newTracks, updatePlayerData: true });
     return { moved: true, overlaysPinnedCount };
+  }
+
+  /**
+   * Insert an outside clip into the magnetic MAIN track (the track NAMED `trackName`, as in
+   * reorderMainTrackElement) at `time`, and make room for it on EVERY track: the recording piece
+   * under `time` splits, the clip sits at [at, at + L], and everything at or after `at` moves later
+   * by L (captions, overlays, music, the app's Visuals cards). Anything crossing `at` splits and its
+   * second half moves later:
+   * - video and audio by ElementSplitter, whose second half already reads on from the split point
+   *   in its source. Nothing is removed, so unlike applyRippleToTracks there is no advanceSourceOffset.
+   * - text, images, Visuals cards (text shells carrying props.cutaway) and shapes become two copies
+   *   with the SAME content. They have no source timeline, and the word splitter would rewrite text
+   *   ("Follow me" + "for tips"), the bug applyRippleToTracks documents.
+   * - captions split at the word level, each word going to the side holding its midpoint (see
+   *   splitCaptionAtInsert).
+   * An overlay that crosses `at` by less than one frame on one side is not split: it goes whole to
+   * the side holding its midpoint, as reorder places a caption the splitter refuses.
+   *
+   * Where it lands (resolveInsertTime): clamped into [0, end of the main track]; `time` inside an
+   * inserted block snaps to that block's nearer edge (an insert never splits an insert); `time`
+   * within one frame (MIN_SPLIT_PIECE_SECONDS) of a recording piece's edge snaps to that edge, so
+   * the insert never leaves a main-track piece under one frame.
+   *
+   * Contract: SYNCHRONOUS (callable inside batchHistory, whose callback must be synchronous), so
+   * `element` must already be probed (updateVideoMeta) by the caller; it must carry
+   * props.inserted === true (isInsertedClip) and its own span (getDuration() = L, at least one
+   * frame). The SAME instance is placed on the track, so the caller can select it by id. Refuses
+   * ({ inserted: false }) when the main track is missing or locked, or the element is not a flagged
+   * clip, before cloning anything. Otherwise exactly ONE trailing setTimelineData: one undo
+   * snapshot, one autosave, one UPDATE_PLAYER_DATA (same contract as rippleDeleteRanges). Other
+   * tracks' locks are not consulted, as in rippleDeleteRanges: a ripple that skipped a locked
+   * overlay would leave it on the wrong words.
+   */
+  rippleInsertAt(
+    time: number,
+    element: VideoElement,
+    trackName = MAIN_VIDEO_TRACK_NAME
+  ): { inserted: boolean; at: number } {
+    const refused = { inserted: false, at: time };
+    if (!Number.isFinite(time) || !isInsertedClip(element)) return refused;
+    const span = element.getDuration();
+    if (!Number.isFinite(span) || span < MIN_SPLIT_PIECE_SECONDS) return refused;
+    const currentTracks = this.getTimelineData()?.tracks ?? [];
+    const liveMain = currentTracks.find((t) => t.getName() === trackName);
+    if (!liveMain) return refused;
+    if ((liveMain.getProps() as { locked?: boolean } | undefined)?.locked === true) return refused;
+
+    const at = this.resolveInsertTime(liveMain, time);
+
+    // Deep-clone ALL tracks: never mutate live state (same as reorder and rippleDeleteRanges), so a
+    // refusal below leaves nothing behind.
+    const newTracks = currentTracks.map((t) => Track.fromJSON(t.serialize()));
+    const main = newTracks.find((t) => t.getName() === trackName);
+    if (!main) return refused;
+
+    // Same tolerance as rippleRemoveElement and reorder: the commit pipeline rounds s/e to 3
+    // decimals while engine ops write exact floats, so an element "at" the insert time can sit a
+    // fraction of a millisecond either side of it.
+    const EPS = 5e-3;
+    for (const track of newTracks) {
+      const isMain = track === main;
+      const friend = track.createFriend();
+      for (const el of [...track.getElements()]) {
+        const s = el.getStart();
+        const e = el.getEnd();
+        if (s >= at - EPS) {
+          this.shiftLater(el, span);
+          continue;
+        }
+        if (e <= at + EPS) continue;
+
+        // el crosses the insert time.
+        const type = el.getType().toLowerCase();
+        if (type === "caption") {
+          this.splitCaptionAtInsert(friend, el, at, span);
+          continue;
+        }
+        if (isMain || type === "video" || type === "audio") {
+          // resolveInsertTime snapped `at` to an inserted block's edge, so a main-track insert can
+          // only cross here if the track is malformed: refuse rather than split it.
+          if (isMain && isInsertedClip(el)) return refused;
+          const result: SplitResult = el.accept(new ElementSplitter(at));
+          if (result.success && result.firstElement && result.secondElement) {
+            friend.removeElement(el);
+            this.shiftLater(result.secondElement, span);
+            friend.addElement(result.firstElement, true);
+            friend.addElement(result.secondElement, true);
+            continue;
+          }
+          // A main-track piece always splits after resolveInsertTime; never commit a half-built
+          // main track if one does not.
+          if (isMain) return refused;
+          if ((s + e) / 2 >= at) this.shiftLater(el, span);
+          continue;
+        }
+        if (!canSplitElement(el, at)) {
+          if ((s + e) / 2 >= at) this.shiftLater(el, span);
+          continue;
+        }
+        const copy = el.accept(new ElementCloner());
+        el.setEnd(at);
+        copy.setStart(at + span);
+        copy.setEnd(e + span);
+        friend.addElement(copy, true);
+      }
+    }
+
+    element.setStart(at);
+    element.setEnd(at + span);
+    main.createFriend().addElement(element, true);
+
+    // Single commit: one undo snapshot, one autosave, one UPDATE_PLAYER_DATA.
+    this.setTimelineData({ tracks: newTracks, updatePlayerData: true });
+    this.emit("element:added", { element, trackId: main.getId() });
+    return { inserted: true, at };
+  }
+
+  /**
+   * Where rippleInsertAt puts a clip asked for at `time` on `main` (see rippleInsertAt). The edge
+   * tests use canSplitElement's own expressions, so a time that does not snap always splits.
+   */
+  private resolveInsertTime(main: Track, time: number): number {
+    const els = [...main.getElements()].sort((a, b) => a.getStart() - b.getStart());
+    const end = els.reduce((m, el) => Math.max(m, el.getEnd()), 0);
+    const t = Math.max(0, Math.min(end, time));
+    const piece = els.find((el) => el.getStart() < t && t < el.getEnd());
+    if (!piece) return t;
+    const s = piece.getStart();
+    const e = piece.getEnd();
+    if (isInsertedClip(piece)) return t - s <= e - t ? s : e;
+    if (t - s < MIN_SPLIT_PIECE_SECONDS) return s;
+    if (e - t < MIN_SPLIT_PIECE_SECONDS) return e;
+    return t;
+  }
+
+  /** Move an element later by `by` seconds; a caption's word timings move with it (pure shift). */
+  private shiftLater(el: TrackElement, by: number): void {
+    const s = el.getStart();
+    const e = el.getEnd();
+    el.setStart(s + by);
+    el.setEnd(e + by);
+    this.adjustCaptionWordsForTimeChange(el, s, e);
+  }
+
+  /**
+   * Split a caption that crosses an insert at `at` (rippleInsertAt). With per-word timings (wordsMs
+   * matching the words, ms or legacy seconds as everywhere else), word i runs from its start to the
+   * next word's start (the last word to the caption's end) and goes to the side holding its
+   * midpoint. The first piece ends where its side ends: at the insert, or earlier where the first
+   * moved word starts. The second piece starts where its first word starts (never before the
+   * insert), moved later by L, and its words move with it. So "one two three four" at 4-6 with words
+   * at 4, 4.5, 5.2, 5.6 and an insert of 3 at 5 becomes "one two" 4-5 and "three four" 8.2-9.
+   *
+   * ElementSplitter is not used for this: it partitions by word START (a word starting before the
+   * split stays first), not by midpoint, and its halves meet at the split time. When both sides
+   * would hold words but one would be shorter than a frame, it folds into the other (no sliver
+   * captions, the canSplitElement rule). Without usable word timings the splitter's even split is
+   * the best guess; a caption it refuses (one word, or a side under a frame) goes whole to the side
+   * holding its midpoint, as reorder does.
+   */
+  private splitCaptionAtInsert(
+    friend: TrackFriend,
+    cap: TrackElement,
+    at: number,
+    span: number
+  ): void {
+    const cs = cap.getStart();
+    const ce = cap.getEnd();
+    const props = (cap.getProps() ?? {}) as Record<string, unknown>;
+    const meta = (cap.getMetadata() ?? {}) as Record<string, unknown>;
+    const tokens = String((cap as { getText?: () => string }).getText?.() ?? "")
+      .split(" ")
+      .map((w) => w.trim())
+      .filter((w) => w.length > 0);
+    const n = tokens.length;
+    const matches = (arr: unknown): arr is number[] => Array.isArray(arr) && n > 0 && arr.length === n;
+    const ref = matches(props.wordsMs) ? props.wordsMs : matches(meta.wordsMs) ? meta.wordsMs : null;
+
+    if (!ref) {
+      const result: SplitResult = cap.accept(new ElementSplitter(at));
+      if (result.success && result.firstElement && result.secondElement) {
+        friend.removeElement(cap);
+        this.shiftLater(result.secondElement, span);
+        friend.addElement(result.firstElement, true);
+        friend.addElement(result.secondElement, true);
+      } else if ((cs + ce) / 2 >= at) {
+        this.shiftLater(cap, span);
+      } else {
+        cap.setEnd(at);
+      }
+      return;
+    }
+
+    // Legacy projects store wordsMs in SECONDS: same detection as applyCutToCaption and the
+    // splitter, decided per array so each is written back in its own unit.
+    const isSeconds = (arr: number[]) => {
+      const max = Math.max(...arr);
+      return max > 0 && max < ce * 2;
+    };
+    const refInSeconds = isSeconds(ref);
+    const startOf = ref.map((w) => (refInSeconds ? w : w / 1000));
+    let k = 0;
+    while (k < n) {
+      const wordEnd = k + 1 < n ? startOf[k + 1] : ce;
+      if ((startOf[k] + wordEnd) / 2 >= at) break;
+      k++;
+    }
+    const sides = (count: number) => {
+      const boundary = count < n ? startOf[count] : ce;
+      return { firstEnd: Math.min(boundary, at), secondStart: Math.max(boundary, at) };
+    };
+    if (k > 0 && k < n) {
+      const { firstEnd, secondStart } = sides(k);
+      if (firstEnd - cs < MIN_SPLIT_PIECE_SECONDS) k = 0;
+      else if (ce - secondStart < MIN_SPLIT_PIECE_SECONDS) k = n;
+    }
+    const { firstEnd, secondStart } = sides(k);
+    const newStart = secondStart + span;
+    const newEnd = Math.max(newStart + 0.01, ce + span);
+
+    // The second side's words: moved later by L, and never before the piece's new start (a moved
+    // word that started just before the insert begins with the piece).
+    const moveWords = (arr: unknown): number[] | null => {
+      if (!Array.isArray(arr) || arr.length === 0) return null;
+      const nums = (arr as number[]).slice(k);
+      const unit = isSeconds(arr as number[]) ? 1 : 1000;
+      return nums.map((w) => Math.max(w + span * unit, newStart * unit));
+    };
+    const keepWords = (arr: unknown): number[] | null =>
+      Array.isArray(arr) && arr.length > 0 ? (arr as number[]).slice(0, k) : null;
+    const writeWords = (el: TrackElement, edit: (arr: unknown) => number[] | null) => {
+      const elProps = (el.getProps() ?? {}) as Record<string, unknown>;
+      const elMeta = el.getMetadata() as Record<string, unknown> | undefined;
+      const nextProps = edit(elProps.wordsMs);
+      if (nextProps) el.setProps({ ...elProps, wordsMs: nextProps });
+      const nextMeta = elMeta ? edit(elMeta.wordsMs) : null;
+      if (elMeta && nextMeta) el.setMetadata({ ...elMeta, wordsMs: nextMeta });
+    };
+    const setText = (el: TrackElement, words: string[]) =>
+      (el as { setText?: (t: string) => unknown }).setText?.(words.join(" "));
+
+    if (k === n) {
+      // Every word is before the insert: the caption ends at it, words untouched.
+      cap.setEnd(firstEnd);
+      return;
+    }
+    if (k === 0) {
+      // Every word is after the insert: the whole caption moves to the second side.
+      writeWords(cap, moveWords);
+      cap.setStart(newStart);
+      cap.setEnd(newEnd);
+      return;
+    }
+    const first = cap.accept(new ElementCloner());
+    const second = cap.accept(new ElementCloner());
+    setText(first, tokens.slice(0, k));
+    writeWords(first, keepWords);
+    first.setEnd(firstEnd);
+    setText(second, tokens.slice(k));
+    writeWords(second, moveWords);
+    second.setStart(newStart);
+    second.setEnd(newEnd);
+    friend.removeElement(cap);
+    friend.addElement(first, true);
+    friend.addElement(second, true);
   }
 
   /**

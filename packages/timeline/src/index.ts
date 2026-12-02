@@ -112,6 +112,7 @@ export * from "./utils/migrations";
 export * from "./utils/selection";
 export * from "./utils/snap";
 export * from "./utils/caption-geometry";
+export * from "./utils/inserted-clip";
 export * from "./context/timeline-context";
 
 // Core components
