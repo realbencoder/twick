@@ -6,6 +6,12 @@ const isTrackLocked = (t?: Track | null) =>
   (t?.getProps() as { locked?: boolean } | undefined)?.locked === true;
 
 /**
+ * The commit pipeline rounds s/e to 3 decimals while engine ops write exact floats, so an element
+ * that only TOUCHES an insert's edge can sit a fraction of a millisecond across it: not overlapping.
+ */
+const EDGE_EPS = 1e-3;
+
+/**
  * Deletes tracks and clips from the timeline: the mutation behind useTimelineControl's deleteItem
  * (Delete/Backspace, the toolbar button), out of the hook so it can run against a real engine in
  * tests. It never asks anything; the hook confirms a track delete first and handles the selection.
@@ -35,12 +41,18 @@ const isTrackLocked = (t?: Track | null) =>
  *   instance: an edit since it was selected (a cut before it, an undo) rebuilds every track, and
  *   the stale copy's start and end would cut the wrong stretch. Other tracks' locks do not stop the
  *   ripple, as for rippleInsertAt: skipping a locked row would leave it on the wrong words.
- * - A selected element THIS batch's insert cut took (on its track just before the cut, gone just
- *   after it: a subtitle lying inside the insert's span) is counted as removed, whatever its
- *   track's lock, and a subtitle among them is still recorded as removed: the creator chose to
- *   delete it, so it is not a plain cut (an UNselected subtitle the cut takes is never recorded).
- *   Every other element keeps today's order exactly (lock first, then gone, then removed), so a
- *   delete with no insert in it behaves as it always did.
+ * - A selected element on ANOTHER track that an insert's cut would trim, split or take (it
+ *   overlaps an insert's span) is removed BEFORE the cut, when its track is unlocked: off the main
+ *   track rippleRemoveElement moves nothing, and the cut would otherwise split a music bed spanning
+ *   the insert into two new halves that both stay. A subtitle among them is recorded as removed.
+ * - A selected element on a LOCKED track lying wholly inside an insert's span is taken by the cut
+ *   (the ripple ignores locks): counted as removed, a subtitle recorded (the creator chose to delete
+ *   it, so it is not a plain cut; an UNselected subtitle the cut takes is never recorded). One that
+ *   only overlaps the span is trimmed or split by the cut and still counts as kept.
+ * - Every other element keeps the shipped order exactly: lock first (kept), then removed, the
+ *   subtitle recorded even when an earlier removal in this selection already took it (a recording
+ *   piece's ripple takes the subtitles over it), so a delete with no insert in it behaves as it
+ *   always did.
  */
 export function deleteTimelineItems(
   editor: TimelineEditor,
@@ -50,7 +62,7 @@ export function deleteTimelineItems(
   let keptLocked = 0;
   editor.batchHistory(() => {
     const ranges: Array<[number, number]> = [];
-    const rest: Array<Track | TrackElement> = [];
+    let rest: Array<Track | TrackElement> = [];
     for (const item of items) {
       // The selection's flag only picks the candidates (an id's flag never changes, and a large
       // selection of subtitles then pays no extra lookup); the range is read from the live element.
@@ -69,17 +81,37 @@ export function deleteTimelineItems(
     // after THAT cut, so nothing else in the selection changes how it is counted or recorded.
     const takenByCut = new Set<string>();
     if (ranges.length > 0) {
-      const liveBefore = rest.filter(
-        (it): it is TrackElement =>
-          it instanceof TrackElement && !!editor.getTrackById(it.getTrackId())?.getElementById(it.getId())
-      );
+      const overlaps = (el: TrackElement) =>
+        ranges.some(([from, to]) => el.getStart() < to - EDGE_EPS && el.getEnd() > from + EDGE_EPS);
+      const within = (el: TrackElement) =>
+        ranges.some(([from, to]) => el.getStart() >= from - EDGE_EPS && el.getEnd() <= to + EDGE_EPS);
+      // Locked-track elements wholly inside a span: the only ones the cut can take for them.
+      const insideLocked: TrackElement[] = [];
+      const untouched: Array<Track | TrackElement> = [];
+      for (const item of rest) {
+        if (item instanceof TrackElement) {
+          const track = editor.getTrackById(item.getTrackId());
+          const live = track?.getElementById(item.getId()) as TrackElement | undefined;
+          if (track && live && !isMainVideoTrack(track) && overlaps(live)) {
+            if (!isTrackLocked(track)) {
+              recordCaptionRemoval(track, live);
+              editor.rippleRemoveElement(live);
+              removed++;
+              continue;
+            }
+            if (within(live)) insideLocked.push(live);
+          }
+        }
+        untouched.push(item);
+      }
+      rest = untouched;
       const versionBefore = editor.getLatestVersion();
       editor.rippleDeleteRanges(ranges).catch((error: unknown) => {
         console.error("[Timeline] deleting an inserted clip failed", { ranges, error });
       });
       if (editor.getLatestVersion() !== versionBefore) {
         removed += ranges.length;
-        for (const el of liveBefore) {
+        for (const el of insideLocked) {
           if (!editor.getTrackById(el.getTrackId())?.getElementById(el.getId())) takenByCut.add(el.getId());
         }
       }
@@ -104,8 +136,15 @@ export function deleteTimelineItems(
         }
         if (isTrackLocked(elTrack)) { keptLocked++; continue; }
         const el = elTrack?.getElementById(stale.getId()) as TrackElement | undefined;
-        // Gone already (taken mid-loop by an earlier removal, or before this delete): nothing left.
-        if (!elTrack || !el) { removed++; continue; }
+        // Gone already (taken mid-loop by an earlier removal, a recording piece's ripple taking the
+        // subtitles over it, or before this delete): nothing left to remove, but a subtitle the
+        // creator chose to delete is still recorded, exactly as the shipped delete did, so a later
+        // give-back over that footage never brings it back (a missing track records nothing).
+        if (!elTrack || !el) {
+          recordCaptionRemoval(elTrack, stale);
+          removed++;
+          continue;
+        }
         recordCaptionRemoval(elTrack, el);
         editor.rippleRemoveElement(el);
         removed++;

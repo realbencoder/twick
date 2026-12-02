@@ -557,12 +557,13 @@ async function seedNoInsert(contextId: string, subtitlesLocked: boolean) {
   return { ...made, inner, piece };
 }
 
-describe("no insert in the delete: today's counts and records exactly (review fix, Important 1)", () => {
-  it("[recording piece, a subtitle inside it], unlocked: removed 2, nothing recorded", async () => {
+describe("no insert in the delete: the shipped delete's counts and records exactly (2a2edf4 deleteItem)", () => {
+  it("[recording piece, a subtitle inside it], unlocked: removed 2, the subtitle recorded though the piece's ripple took it first", async () => {
     const { editor, piece, inner } = await seedNoInsert("noins-unlocked", false);
     expect(deleteTimelineItems(editor, [piece, inner])).toEqual({ removed: 2, keptLocked: 0 });
     expect(elementsOf(editor, "Subtitles")).toHaveLength(0);
-    expect(subtitlesOf(editor).getProps()?.removedSourceIds).toBeUndefined();
+    // A later give-back over that footage must not bring back a subtitle the creator deleted.
+    expect(subtitlesOf(editor).getProps()?.removedSourceIds).toEqual([inner.getId()]);
   });
 
   it("[recording piece, a subtitle inside it], Subtitles locked: removed 1, kept 1, nothing recorded", async () => {
@@ -584,15 +585,27 @@ describe("no insert in the delete: today's counts and records exactly (review fi
     expect(subtitlesOf(editor).getProps()?.removedSourceIds).toBeUndefined();
   });
 
-  it("with an insert in the delete, a selected subtitle the cut did NOT take keeps today's rules", async () => {
+  it("with an insert in the delete, a selected subtitle the cut did NOT take keeps the shipped rules (unlocked: recorded)", async () => {
     // A subtitle already gone BEFORE this delete (a cut removed it; the selection is stale): not
-    // taken by this batch's insert cut, so today's path: counted removed, never recorded.
+    // taken by this batch's insert cut, so the shipped path: lock first, then counted removed and
+    // recorded (the creator selected it and pressed Delete).
     const { editor } = seedAfterInsert("ins-stale-caption");
     const goneEarlier = elementsOf(editor, "Subtitles")[0]; // "one two" 4-5
     await editor.rippleDeleteRanges([[3.9, 5]]);
     expect(subtitlesOf(editor).getElementById(goneEarlier.getId())).toBeUndefined();
 
     expect(deleteTimelineItems(editor, [insertOf(editor), goneEarlier])).toEqual({ removed: 2, keptLocked: 0 });
+
+    expect(subtitlesOf(editor).getProps()?.removedSourceIds).toEqual([goneEarlier.getId()]);
+  });
+
+  it("the same stale subtitle on a LOCKED Subtitles track: kept (lock first), nothing recorded", async () => {
+    const { editor } = seedAfterInsert("ins-stale-caption-locked");
+    const goneEarlier = elementsOf(editor, "Subtitles")[0];
+    await editor.rippleDeleteRanges([[3.9, 5]]);
+    lockTrack(editor, "Subtitles");
+
+    expect(deleteTimelineItems(editor, [insertOf(editor), goneEarlier])).toEqual({ removed: 1, keptLocked: 1 });
 
     expect(subtitlesOf(editor).getProps()?.removedSourceIds).toBeUndefined();
   });
@@ -607,5 +620,81 @@ describe("no insert in the delete: today's counts and records exactly (review fi
 
     expect(subtitlesOf(editor).getProps()?.removedSourceIds).toEqual([inner.getId()]);
     expect(captionsOf(editor).map((c) => c.text)).toEqual(["one two", "three four"]);
+  });
+});
+
+/**
+ * An insert already in place (main [rec 0-5][insert 5-8][rec 8-13 time 5]) with, on other tracks, a
+ * music bed spanning it (2-11) and a b-roll crossing its end (6.5-9). Seeded directly: rippleInsertAt
+ * would have split the bed at the insert.
+ */
+function seedWithBed(contextId: string, opts: { bedLocked?: boolean } = {}) {
+  const made = makeEditor(contextId);
+  const ins = insertClip();
+  ins.setStart(5);
+  ins.setEnd(8);
+  const bed = new AudioElement("https://example.com/bed.mp3");
+  bed.setStart(2);
+  bed.setEnd(11);
+  bed.setStartAt(0);
+  made.editor.seed([
+    track("Broll", "video", [video("https://example.com/broll.mp4", 6.5, 9, 1)]),
+    track("Video", "video", [video(REC_SRC, 0, 5, 0), ins, video(REC_SRC, 8, 13, 5)]),
+    track("Bed", "audio", [bed]),
+  ]);
+  if (opts.bedLocked) lockTrack(made.editor, "Bed");
+  return made;
+}
+
+describe("an insert deleted with a selected element on another track that spans or crosses it (review M3)", () => {
+  it("a music bed spanning the insert is deleted, not split into two halves that stay; ONE undo entry", () => {
+    const { editor, history } = seedWithBed("bed-spans");
+    const before = snapshot(editor);
+    const snapshotsBefore = history.snapshots;
+    const bed = elementsOf(editor, "Bed")[0];
+
+    expect(deleteTimelineItems(editor, [insertOf(editor), bed])).toEqual({ removed: 2, keptLocked: 0 });
+
+    expect(history.snapshots).toBe(snapshotsBefore + 1);
+    expect(elementsOf(editor, "Bed")).toHaveLength(0);
+    expect(media(editor, "Video")).toEqual([
+      [0, 5, 0],
+      [5, 10, 5],
+    ]);
+    editor.undo();
+    expect(snapshot(editor)).toEqual(before);
+  });
+
+  it("a b-roll crossing the insert's end is deleted (not left trimmed)", () => {
+    const { editor } = seedWithBed("broll-crosses");
+    const broll = elementsOf(editor, "Broll")[0];
+
+    expect(deleteTimelineItems(editor, [broll, insertOf(editor)])).toEqual({ removed: 2, keptLocked: 0 });
+
+    expect(elementsOf(editor, "Broll")).toHaveLength(0);
+  });
+
+  it("a music bed on a LOCKED track: kept and counted kept (the ripple still cuts the insert's span out of it)", () => {
+    const { editor } = seedWithBed("bed-locked", { bedLocked: true });
+    const bed = elementsOf(editor, "Bed")[0];
+
+    expect(deleteTimelineItems(editor, [insertOf(editor), bed])).toEqual({ removed: 1, keptLocked: 1 });
+
+    expect(spans(editor, "Bed")).toEqual([
+      [2, 5],
+      [5, 8],
+    ]);
+  });
+
+  it("an unselected bed is only cut, as before", () => {
+    const { editor } = seedWithBed("bed-unselected");
+
+    expect(deleteTimelineItems(editor, [insertOf(editor)])).toEqual({ removed: 1, keptLocked: 0 });
+
+    expect(spans(editor, "Bed")).toEqual([
+      [2, 5],
+      [5, 8],
+    ]);
+    expect(spans(editor, "Broll")).toEqual([[5, 6]]);
   });
 });
